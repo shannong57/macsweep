@@ -117,10 +117,10 @@ stub ps 'echo "${PS_OUT:-}"; /bin/ps -axo command= 2>/dev/null || true'
 cat > "$MACSWEEP_ROOT/usr/bin/trash" <<'S'
 #!/usr/bin/env bash
 shift
-for f in "$@"; do case "$f" in *Stuck*|*Xcode.app) exit 1 ;; esac; mv "$f" "$trashed/$(basename "$f")-$RANDOM"; done
+for f in "$@"; do case "$f" in *Stuck*|*Jammed*|*Xcode.app) exit 1 ;; esac; mv "$f" "$trashed/$(basename "$f")-$RANDOM"; done
 S
 chmod +x "$MACSWEEP_ROOT/usr/bin/trash"
-stub osascript 'case "$2" in *Stuck*) exit 1 ;; esac; mv "$2" "$trashed/$(basename "$2")-$RANDOM"'
+stub osascript 'case "$2" in *Stuck*|*Jammed*) exit 1 ;; esac; mv "$2" "$trashed/$(basename "$2")-$RANDOM"'
 export PATH="$root/bin:$PATH"
 
 app() {  # app DIR NAME ID SIZE
@@ -304,6 +304,9 @@ mk "$L/Containers/ABCDE12345.com.fake.browser-helper/keep"
 mk "$L/Preferences/com.apple.finder.plist"
 mk "$L/Preferences/group.com.gone.shared.plist"
 mk "$L/Caches/Some Folder/keep"
+mk "$L/Caches/com.gone.DiskCache.Stuck/keep"          # a gone maker's ID, but named after the installed app Stuck
+mk "$L/Caches/com.gone.cache.fake/keep"               # and after an installed maker (com.fake)
+mk "$L/Caches/com.gone.unstuckable/x"                 # only contains the name: still a leftover
 mk "$L/Caches/com.gone.WidgetMaker/x"
 mk "$L/Application Support/Widget_Maker/x"            # named after the gone app above
 mk "$L/Caches/com.gone.thing/x"
@@ -322,6 +325,7 @@ $A/Half.app
 $L/Application Support/Widget_Maker
 $L/Caches/com.gone.WidgetMaker
 $L/Caches/com.gone.thing
+$L/Caches/com.gone.unstuckable
 $L/Caches/com.gone.app
 $L/HTTPStorages/com.gone.app.binarycookies
 $L/LaunchAgents/com.gone.dead.plist
@@ -333,7 +337,7 @@ $L/Group Containers/group.com.gone.shared"
 IFS=$'\n'   # $gone holds paths with spaces
 kept_left() {
   for p in "$L/Caches/com.fake.helper/keep" "$L/Containers/ABCDE12345.com.fake.browser-helper/keep" "$L/Preferences/com.apple.finder.plist" "$L/Preferences/group.com.gone.shared.plist" \
-           "$L/Caches/Some Folder/keep" "$L/Application Support/Thing/keep" "$L/LaunchAgents/com.gone.tool.plist" "$A/Vendor Links/Stuck" "$A/Phone.app/Wrapper/Phone.app/Info.plist" \
+           "$L/Caches/Some Folder/keep" "$L/Caches/com.gone.DiskCache.Stuck/keep" "$L/Caches/com.gone.cache.fake/keep" "$L/Application Support/Thing/keep" "$L/LaunchAgents/com.gone.tool.plist" "$A/Vendor Links/Stuck" "$A/Phone.app/Wrapper/Phone.app/Info.plist" \
            "$HOME/Applications/Chrome Apps.localized" "$R/com.fake.stuck.sfl4" "$R/com.fake.inside.sfl4" "$L/Caches/com.fake.inside/keep" \
            "$L/Group Containers/group.shared.things" "$L/Group Containers/ABCDE12345.Office" "$L/Group Containers/group.is.workflow.shortcuts" \
            "$L/Group Containers/group.com.fake.family"; do
@@ -342,13 +346,13 @@ kept_left() {
 }
 out=$("$ms" leftovers </dev/null 2>&1 || true)
 for p in $gone; do echo "$out" | grep -qF "$p" || fail "leftover not listed: $p ($out)"; done
-[ "$(echo "$out" | grep -c '^ *[0-9]*\. ')" = 13 ] || fail "listed something it should keep: $out"
+[ "$(echo "$out" | grep -c '^ *[0-9]*\. ')" = 14 ] || fail "listed something it should keep: $out"
 for p in $gone; do [ -e "$p" ] || fail "moved without a tty or --yes: $p"; done
-mk "$L/Caches/com.gonestuck.Stuck/x"
+mk "$L/Caches/com.gone.Jammed/x"
 out=$("$ms" leftovers --yes || true)
 echo "$out" | grep -q "Full Disk Access" || fail "no permission hint after a failed move: $out"
 [ ! -e "$A/Half.app" ] && [ ! -e "$L/Caches/com.gone.app" ] || fail "leftovers not moved: $out"
-rm -rf "$L/Caches/com.gonestuck.Stuck"; kept_left "leftovers --yes took a kept file"
+rm -rf "$L/Caches/com.gone.Jammed"; kept_left "leftovers --yes took a kept file"
 for p in $gone; do mk "$p/x"; done; meta "$L/Group Containers/group.com.gone.shared" com.gone.app
 menu "3\n3\n99\nb\nb\nq\n" >/dev/null; menu "3\n3\n1\nn\nb\nb\nq\n" >/dev/null
 for p in $gone; do [ -e "$p" ] || fail "menu moved after declining: $p"; done
