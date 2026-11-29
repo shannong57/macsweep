@@ -7,6 +7,7 @@ root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 export HOME="$root/home dir"     # space on purpose
 outside="$root/outside"
+export MACSWEEP_RECENT_DAYS=0   # fixtures are new; the recent-change mark has its own test at the end
 
 fail() { echo "FAIL: $*"; exit 1; }
 mk() { mkdir -p "$(dirname "$1")"; head -c "${2:-2048}" /dev/zero > "$1"; }
@@ -779,5 +780,27 @@ stub system_profiler 'printf "Power:\n    Battery Information:\n          Cycle 
 "$ms" performance | grep -q "ok  Battery is normal: 95%" || fail "good battery not shown"
 stub system_profiler 'printf "Power:\n    AC Charger Information:\n"'
 "$ms" performance | grep -q "Battery" && fail "battery shown on a Mac without one"
+
+# Leftovers: why each is listed, recently changed ones marked and left alone, and a name filter.
+"$ms" leftovers --yes >/dev/null 2>&1 || true   # start from whatever earlier tests left
+unset MACSWEEP_RECENT_DAYS
+mk "$L/Caches/com.oldgone.thing/x"; find "$L/Caches/com.oldgone.thing" -exec touch -t 202001010000 {} +
+mk "$L/Caches/com.newgone.thing/x"; mk "$L/Caches/com.newgone.other/x"
+out=$("$ms" leftovers </dev/null 2>&1 || true)
+echo "$out" | grep -q "2020-01-01   $L/Caches/com.oldgone.thing$" || fail "old leftover not dated or marked recent: $out"
+echo "$out" | grep -q "\*  $L/Caches/com.newgone.thing$" || fail "recent leftover not marked: $out"
+echo "$out" | grep -q "its maker has no app installed" || fail "no reason shown: $out"
+"$ms" leftovers --yes >/dev/null
+[ ! -e "$L/Caches/com.oldgone.thing" ] || fail "old leftover not removed"
+[ -e "$L/Caches/com.newgone.thing" ] && [ -e "$L/Caches/com.newgone.other" ] || fail "--yes took a recently changed leftover"
+"$ms" leftovers caches --yes | grep -q 'No leftovers of removed apps found with "caches"' || fail "name filter matched a parent folder"
+"$ms" leftovers NEWGONE.thing --yes >/dev/null
+[ ! -e "$L/Caches/com.newgone.thing" ] || fail "named recent leftover not removed"
+[ -e "$L/Caches/com.newgone.other" ] || fail "name filter removed an item it did not match"
+menu "3\n3\na\ny\nb\nb\nq\n" >/dev/null
+[ -e "$L/Caches/com.newgone.other" ] || fail "menu's all removed a recently changed item"
+n=$("$ms" leftovers </dev/null 2>&1 | sed -n 's/^ *\([0-9]*\)\..*com\.newgone\.other$/\1/p')
+menu "3\n3\n$n\ny\nb\nb\nq\n" >/dev/null; [ ! -e "$L/Caches/com.newgone.other" ] || fail "menu could not remove a picked recent item"
+"$ms" leftovers --bogus 2>/dev/null && fail "leftovers accepted an unknown option"
 
 echo "all tests passed"
