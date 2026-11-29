@@ -6,7 +6,7 @@
 set -uf      # no globbing: every path below is literal
 IFS=$'\n'    # split lists on newlines only, so paths may contain spaces
 
-VERSION="0.14.0"
+VERSION="0.14.1"
 CATEGORIES=$'caches\nlogs\ntrash\nxcode\ndevcaches\nappcaches'
 OPTIN=backups   # cleaned only when named: never part of "clean all"
 MENU=0       # 1 when running inside the menu, which is always interactive
@@ -593,7 +593,9 @@ installed_apps() { app_bundles | in_app_data 0; }
 # Library items named after an app ID whose maker has no app installed. Matching the maker,
 # not the whole ID, keeps the files of an installed app's helpers and extensions. Apple's
 # and printer items are never listed, nor a launch agent whose program still exists,
-# nor anything whose maker's name is part of an installed app's name or ID.
+# nor anything whose maker's name is part of an installed app's name or ID, nor anything
+# whose ID has the name or maker of an installed app that isn't Apple's as one of its parts (a library's
+# cache named com.pinterest.PINDiskCache.Mailbutler belongs to Mailbutler).
 # Installer records count when their files are all gone and their maker passes the same checks.
 # A folder named only by an app's name counts when it matches the name part of such an ID
 # (CleanMyMac_5_HealthMonitor for com.macpaw.CleanMyMac5.HealthMonitor), never an installed app's name.
@@ -637,15 +639,19 @@ orphans() {
     function team(s) { sub(/^[0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z]\./, "", s); return s }
     function is_id(s) { return s ~ /^[a-z0-9-]+\.[a-z0-9-]+\.[a-z0-9._-]+$/ }
     function apple(s) { return s ~ /^(systemgroup|org\.cups)\./ || s ~ /(^|\.)com\.apple\./ }
-    function maker_gone(s,   q, m, x) {                                        # nothing installed shares the maker
+    function maker_gone(s,   q, m, x, k) {                                        # nothing installed shares the maker
       if (apple(s)) return 0
       for (m in M) if (index("." s ".", "." m ".")) return 0                   # an installed maker, anywhere in the name
-      split(s, q, "."); if (length(q[2]) >= 4) for (x in N) if (index(x, norm(q[2]))) return 0   # com.dropbox.* next to Dropbox (com.getdropbox)
+      k = split(s, q, "."); if (length(q[2]) >= 4) for (x in N) if (index(x, norm(q[2]))) return 0   # com.dropbox.* next to Dropbox (com.getdropbox)
+      # com.pinterest.PINDiskCache.Mailbutler next to Mailbutler. A whole part: Word is inside onepassword7 too.
+      for (x = 1; x <= k; x++) if (length(q[x]) >= 4 && (norm(q[x]) in W)) return 0
       return 1 }
     function installed(s,   x) { for (x in ID) if (s == x || index(s, x ".") == 1 || index(x, s ".") == 1) return 1; return 0 }
     BEGIN { n = split(ENVIRON["APPS"], a, "\n")
             for (i = 1; i <= n; i++) { split(a[i], f, "\t"); split(tolower(f[1]), p, "."); if (f[1] != "") ID[tolower(f[1])]
-                                       if (p[2] != "") M[p[1] "." p[2]]; N[norm(f[2])]; N[norm(f[1])] }
+                                       if (p[2] != "") M[p[1] "." p[2]]; N[norm(f[2])]; N[norm(f[1])]
+                                       # Apple apps are left out: Mail, Notes and Music are words too common to protect by.
+                                       if (p[1] "." p[2] != "com.apple") { W[norm(p[2])]; W[norm(f[2])]; W[norm(f[3])] } }
             # Bundles inside ~/Library: their IDs are in use, and name makers like any other item.
             n = split(tolower(ENVIRON["PARTS"]), a, "\n")
             for (i = 1; i <= n; i++) { split(a[i], f, "\t"); if (f[1] == "") continue
