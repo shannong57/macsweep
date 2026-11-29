@@ -6,7 +6,7 @@
 set -uf      # no globbing: every path below is literal
 IFS=$'\n'    # split lists on newlines only, so paths may contain spaces
 
-VERSION="0.13.3"
+VERSION="0.14.0"
 CATEGORIES=$'caches\nlogs\ntrash\nxcode\ndevcaches\nappcaches'
 OPTIN=backups   # cleaned only when named: never part of "clean all"
 MENU=0       # 1 when running inside the menu, which is always interactive
@@ -265,6 +265,28 @@ Application Support/com.apple.sharedfilelist/com.apple.LSSharedFileList.Applicat
 RECENTS="Application Support/com.apple.sharedfilelist/com.apple.LSSharedFileList.ApplicationRecentDocuments"
 SYS_DIRS=$'LaunchAgents\nLaunchDaemons\nPrivilegedHelperTools\nApplication Support\nPreferences\nCaches\nLogs'
 
+# What macOS itself keeps directly in ~/Library. A folder there is matched by name only when
+# it is none of these, so an app or maker called Mail or Fonts can't take the system's folder.
+# Apple's com.apple.* folders and hidden ones are left out as well.
+LIB_KEEP=$'Accessibility\nAccounts\nAddress Book Plug-Ins\nAppleMediaServices\nApplication Scripts\nApplication Support
+Assistant\nAssistants\nAudio\nAutosave Information\nBiome\nCaches\nCalendars\nCallServices\nCloudStorage\nColorPickers
+ColorSync\nColors\nComponents\nCompositions\nContacts\nContainerManager\nContainers\nCookies\nCoreFollowUp\nDaemon Containers
+DataAccess\nDataDeliveryServices\nDeveloper\nDictionaries\nDoNotDisturb\nDuetExpertCenter\nExtensions\nFavorites\nFileProvider
+Finance\nFinanceBackup\nFontCollections\nFonts\nFrameworks\nFrontBoard\nGameKit\nGroup Containers\nHomeKit\nHTTPStorages
+IdentityServices\nImages\nInput Methods\nIntelligencePlatform\nIntents\nInternet Plug-Ins\niTunes\nKeyboard Layouts
+KeyboardServices\nKeychains\nLanguageModeling\nLaunchAgents\nLockdownMode\nLogs\nMail\nMedia\nMediaAnalysis\nMessages
+Metadata\nMobile Documents\nMusic\nNews\nNGL\nPasses\nPersonalizationPortrait\nPhotos\nPreferencePanes\nPreferences
+Printers\nPrivateCloudCompute\nPubSub\nQuickLook\nReminders\nResponseKit\nSafari\nSafariSafeBrowsing\nSaved Application State
+Saved Searches\nScreen Savers\nScripts\nServices\nSharing\nShortcuts\nSounds\nSpeech\nSpelling\nSpotlight\nStaged
+StatusKit\nStickers\nSuggestions\nSyncedPreferences\nTranslation\nTrial\nUnifiedAssetFramework\nVoices\nWeather\nWebKit
+Workflows\nhomeenergyd\nstudentd'
+# The other folders directly in ~/Library: the ones an app or its maker made.
+lib_folders() {
+  find "$HOME/Library" -mindepth 1 -maxdepth 1 -type d 2>/dev/null |
+    KEEP="$LIB_KEEP" awk -F/ 'BEGIN { n = split(tolower(ENVIRON["KEEP"]), a, "\n"); for (i = 1; i <= n; i++) K[a[i]] }
+      { b = tolower($NF) } !(b in K) && index(b, "com.apple") != 1 && index(b, ".") != 1'
+}
+
 # IDs of other installed apps that begin with this app's ID, like Chrome Canary next to
 # Chrome. without_theirs drops anything named after one of those.
 longer_ids() { echo "${APPS:-}" | cut -f1 | ID="$1" awk '{ o = tolower($0); i = tolower(ENVIRON["ID"]) "." } index(o, i) == 1 { print o }'; }
@@ -282,6 +304,10 @@ without_theirs() {
 # anything that could climb out of these folders is ignored.
 # BUNDLE_NAME is what the app calls itself when that differs from its file name (Code for
 # Visual Studio Code), and is looked for the same way.
+# Directly in ~/Library, a folder goes when it is named exactly (in any case) like the app or
+# like the maker's part of the ID (Roblox for com.roblox.*). The maker's folder goes only with
+# the maker's last app, even when the app has the same name, and never while another installed
+# app goes by that name. /Library gets no such matching.
 # ponytail: misses data in a folder named after neither (zoom.us keeps some in "us.zoom").
 app_files() {  # app_files ID NAME [BUNDLE_NAME]
   local id="$1" name L="$HOME/Library" S="$ROOT/Library" d g dirs
@@ -296,6 +322,13 @@ app_files() {  # app_files ID NAME [BUNDLE_NAME]
     find "$L/Logs/DiagnosticReports" -maxdepth 1 \( -name "${g}-20[0-9][0-9]-*" -o -name "${g}_20[0-9][0-9]-*" \) 2>/dev/null
     find "$L/Application Support/CrashReporter" -maxdepth 1 -name "${g}_*.plist" 2>/dev/null
   done
+  lib_folders | N="$2"$'\n'"${3:-}" ID="$id" M="${MAKER:-}" APPS="${APPS:-}" awk -F/ '
+    BEGIN { n = split(tolower(ENVIRON["N"]), a, "\n"); for (i = 1; i <= n; i++) if (a[i] != "") W[a[i]]
+            split(tolower(ENVIRON["ID"]), p, "."); mk = p[2]; keep = (ENVIRON["M"] == "")
+            n = split(tolower(ENVIRON["APPS"]), a, "\n")
+            for (i = 1; i <= n; i++) { split(a[i], f, "\t"); if (f[2] == mk || f[3] == mk) keep = 1 }
+            if (mk != "") { if (keep) delete W[mk]; else W[mk] } }
+    tolower($NF) in W'
   case "$id" in ''|.*|*[!A-Za-z0-9._-]*) return 0 ;; esac
   dirs=$(echo "$ID_DIRS" | sed "s|^|$L/|"; echo "$SYS_DIRS" | sed "s|^|$S/|")
   # The per-user cache and temp folders in /var/folders. Skipped under a test root.
@@ -397,12 +430,12 @@ free_maker() {  # free_maker ID
 
 # Items whose name only contains the app's name, its first word or its maker's name. They
 # may belong to the app, so the user picks. Nothing named after an installed app is offered.
-# ponytail: looks one level into the usual Library folders, not at ~/Library itself or deeper.
+# ponytail: looks at ~/Library's own folders and one level into the usual ones, not deeper.
 related_items() {  # related_items NAME
   local dirs
   dirs=$(echo "$ID_DIRS" | sed "s|^|$HOME/Library/|"; echo "$SYS_DIRS" | sed "s|^|$ROOT/Library/|")
   # shellcheck disable=SC2086  # one folder per line
-  find $dirs -mindepth 1 -maxdepth 1 2>/dev/null | NAME="$1" M="${MAKER:-}" APPS="${APPS:-}" awk '
+  { find $dirs -mindepth 1 -maxdepth 1 2>/dev/null; lib_folders; } | NAME="$1" M="${MAKER:-}" APPS="${APPS:-}" awk '
     function norm(s) { s = tolower(s); gsub(/[^a-z0-9]/, "", s); return s }
     BEGIN { n = split(ENVIRON["APPS"], a, "\n"); split(ENVIRON["NAME"], w, " "); first = norm(w[1])
             for (i = 1; i <= n; i++) { split(a[i], f, "\t"); id[i] = tolower(f[1]); nm[i] = norm(f[2]); if (index(nm[i], first)) first = "" }
@@ -534,9 +567,9 @@ trash_items() {  # trash_items PATHS [START_KB]
   fi
 }
 
-# "ID<tab>name<tab>bundle name<tab>path" of every installed app. Spotlight finds apps
+# "ID<tab>name<tab>bundle name<tab>path" of every app bundle on the Mac. Spotlight finds apps
 # anywhere; the folder scan covers a Mac with Spotlight turned off.
-installed_apps() {
+app_bundles() {
   local a
   { mdfind 'kMDItemContentType == "com.apple.application-bundle"' 2>/dev/null
     find "$ROOT/Applications" "$HOME/Applications" "$ROOT/System/Applications" -maxdepth 3 -name "*.app" -prune 2>/dev/null
@@ -545,6 +578,17 @@ installed_apps() {
       "$(plist_get "$a/Contents/Info.plist" CFBundleName)" "$a"
   done | sort -u
 }
+# A bundle inside ~/Library is part of the app that put it there (an updater, or a copy unpacked
+# in the app's own folder), not an install of its own: counting it would keep its maker
+# "installed" after the real app is gone. Developer holds simulators' apps, and the cloud
+# folders hold the user's own files, so apps there do count.
+# in_app_data 1 keeps those bundles, in_app_data 0 the installed apps.
+in_app_data() {
+  P="$HOME/Library/" awk -F'\t' -v want="$1" '
+    { r = substr($4, length(ENVIRON["P"]) + 1) }
+    (index($4, ENVIRON["P"]) == 1 && r !~ /^(Developer|CloudStorage|Mobile Documents)\//) == want'
+}
+installed_apps() { app_bundles | in_app_data 0; }
 
 # Library items named after an app ID whose maker has no app installed. Matching the maker,
 # not the whole ID, keeps the files of an installed app's helpers and extensions. Apple's
@@ -560,15 +604,23 @@ installed_apps() {
 # When the maker still has an app installed, an ID counts only if macOS kept a window or
 # recent-documents record for it (so it was an app), nothing installed has that ID, extends it
 # or is extended by it, and no installed app of the maker carries it inside (see inside_app).
+# A folder directly in ~/Library (see lib_folders) counts when its name is the maker's part of
+# an ID whose maker is gone (Roblox for com.roblox.*) and no installed app goes by that name.
+# The IDs are those of the items above and of the app bundles inside ~/Library. No folder
+# that holds the program of a background job is listed.
 # ponytail: a removed app that left no such record stays unlisted while its maker has another
 # app installed; so do shared group containers. Uninstalling with macsweep catches both.
+# ponytail: a maker's folder in ~/Library with no ID of theirs left anywhere stays unlisted too.
 orphans() {
-  local L="$HOME/Library" S="$ROOT/Library" f prog root apps live="" alive="" dead=""
-  for f in $(find "$S/LaunchAgents" "$S/LaunchDaemons" -maxdepth 1 -name "*.plist" 2>/dev/null); do
+  local L="$HOME/Library" S="$ROOT/Library" f prog root all apps parts live="" progs="" alive="" dead=""
+  for f in $(find "$S/LaunchAgents" "$S/LaunchDaemons" "$L/LaunchAgents" -maxdepth 1 -name "*.plist" 2>/dev/null); do
     prog=$(plist_get "$f" ProgramArguments.0 || plist_get "$f" Program)
-    if [ -n "$prog" ] && [ -e "$prog" ]; then live="$live$(basename "$f")"$'\n'; fi
+    if [ -n "$prog" ] && [ -e "$prog" ]; then
+      progs="$progs$prog"$'\n'
+      case "$f" in "$S/"*) live="$live$(basename "$f")"$'\n' ;; esac
+    fi
   done
-  apps=$(installed_apps)
+  all=$(app_bundles); apps=$(echo "$all" | in_app_data 0); parts=$(echo "$all" | in_app_data 1)
   # shellcheck disable=SC2046  # one folder per line
   { find "$L/Application Support" "$L/Caches" "$L/Containers" "$L/Saved Application State" "$L/Logs" \
        "$L/HTTPStorages" "$L/WebKit" "$L/Preferences" "$L/LaunchAgents" \
@@ -577,8 +629,9 @@ orphans() {
     for f in $(find "$L/Group Containers" -mindepth 1 -maxdepth 1 2>/dev/null); do
       printf "%s\t%s\n" "$f" "$(plist_get "$f/.com.apple.containermanagerd.metadata.plist" MCMMetadataCreator)"
     done
+    lib_folders
     dead_receipts; } |
-  APPS="$apps" LIVE="$live" SYS="$S/" awk -F'\t' '
+  APPS="$apps" PARTS="$parts" LIVE="$live" SYS="$S/" LIB="$L/" awk -F'\t' '
     function norm(s) { s = tolower(s); gsub(/[^a-z0-9]/, "", s); return s }
     function base(s) { sub(/.*\//, "", s); return s }
     function team(s) { sub(/^[0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z]\./, "", s); return s }
@@ -593,9 +646,15 @@ orphans() {
     BEGIN { n = split(ENVIRON["APPS"], a, "\n")
             for (i = 1; i <= n; i++) { split(a[i], f, "\t"); split(tolower(f[1]), p, "."); if (f[1] != "") ID[tolower(f[1])]
                                        if (p[2] != "") M[p[1] "." p[2]]; N[norm(f[2])]; N[norm(f[1])] }
+            # Bundles inside ~/Library: their IDs are in use, and name makers like any other item.
+            n = split(tolower(ENVIRON["PARTS"]), a, "\n")
+            for (i = 1; i <= n; i++) { split(a[i], f, "\t"); if (f[1] == "") continue
+                                       ID[f[1]]; split(f[1], p, "."); if (is_id(f[1]) && maker_gone(f[1])) G[norm(p[2])] }
             n = split(tolower(ENVIRON["LIVE"]), a, "\n")
             for (i = 1; i <= n; i++) { split(a[i], p, "."); if (p[2] != "") LV[p[1] "." p[2]] } }
-    { path[NR] = $1; id = base($1); if (index($1, ENVIRON["SYS"]) == 1 || sub(/^pkg:/, "", id)) sys[NR] = 1
+    { path[NR] = $1
+      if (index($1, ENVIRON["LIB"]) == 1 && !index(substr($1, length(ENVIRON["LIB"]) + 1), "/")) { top[NR] = 1; next }
+      id = base($1); if (index($1, ENVIRON["SYS"]) == 1 || sub(/^pkg:/, "", id)) sys[NR] = 1
       id = team(id); grp = sub(/^group\./, "", id); id = tolower(team(id)); sub(/\.(savedstate|plist|binarycookies|sfl[0-9]*)$/, "", id)
       if ($1 ~ /\/Group Containers\/[^\/]*$/) {
         c = tolower($2)
@@ -605,21 +664,23 @@ orphans() {
       if (!is_id(id)) { plain[NR] = 1; next }
       if (apple(id)) next
       k = split(id, p, "."); if ((NR in sys) && ((p[1] "." p[2]) in LV)) next
-      if (maker_gone(id)) { gone[NR] = 1; t = ""; for (j = 3; j <= k; j++) { t = t p[j]; T[norm(t)] } }
+      if (maker_gone(id)) { gone[NR] = 1; G[norm(p[2])]; t = ""; for (j = 3; j <= k; j++) { t = t p[j]; T[norm(t)] } }
       else if (((p[1] "." p[2]) in M) && $1 !~ /\/Group Containers\//) {
         sib[NR] = id; if ($1 ~ /(\/Saved Application State|ApplicationRecentDocuments)\/[^\/]*$/ && !installed(id)) WAS[id] } }
     END { for (i = 1; i <= NR; i++) {
             if (i in gone) print path[i]
+            else if (i in top) { k = norm(base(path[i])); if (length(k) >= 3 && (k in G) && !(k in N)) print path[i] }
             else if (i in sib) { for (r in WAS) if ((sib[i] == r || index(sib[i], r ".") == 1) && !installed(sib[i])) { print path[i] "\t" r; break } }
             else if ((i in plain) && !(i in sys) && path[i] ~ /\/Library\/(Application Support|Caches|Logs)\/[^\/]*$/) {
               k = norm(base(path[i])); if (length(k) >= 4 && (k in T) && !(k in N)) print path[i] } } }' | sort |
   while IFS=$'\t' read -r f root; do
     if [ -n "$root" ]; then
       case $'\n'"$alive$dead" in *$'\n'"$root"$'\n'*) ;; *)
-        if APPS="$apps" inside_app "$root"; then alive="$alive$root"$'\n'; else dead="$dead$root"$'\n'; fi ;;
+        if APPS="$apps"$'\n'"$parts" inside_app "$root"; then alive="$alive$root"$'\n'; else dead="$dead$root"$'\n'; fi ;;
       esac
       case $'\n'"$alive" in *$'\n'"$root"$'\n'*) continue ;; esac
     fi
+    case $'\n'"$progs" in *$'\n'"$f/"*) continue ;; esac   # a background job still runs from inside it
     case "$f" in "$L/LaunchAgents/"*)
       prog=$(plist_get "$f" ProgramArguments.0 || plist_get "$f" Program)
       if [ -n "$prog" ] && [ -e "$prog" ]; then continue; fi ;;
