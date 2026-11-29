@@ -6,7 +6,7 @@
 set -uf      # no globbing: every path below is literal
 IFS=$'\n'    # split lists on newlines only, so paths may contain spaces
 
-VERSION="0.14.1"
+VERSION="0.15.0"
 CATEGORIES=$'caches\nlogs\ntrash\nxcode\ndevcaches\nappcaches'
 OPTIN=backups   # cleaned only when named: never part of "clean all"
 MENU=0       # 1 when running inside the menu, which is always interactive
@@ -27,7 +27,10 @@ Usage:
   macsweep dupes [PATH] [--min MB]    List files with identical contents (default: ~, 10 MB)
   macsweep uninstall APP [--yes]      Remove an app and everything it left behind
       -n, --dry-run                   Show what would be removed, remove nothing
-  macsweep leftovers [--yes]          Remove what already-removed apps left behind
+  macsweep leftovers [NAME] [--yes]   Remove what already-removed apps left behind, with why
+                                      each is listed. NAME keeps only items with it in their name.
+                                      Items changed in the last 30 days are marked * and stay
+                                      in place unless NAME is given.
   macsweep updates                    List outdated Homebrew, App Store and macOS items
   macsweep startup [enable|disable LABEL]  List startup items, or turn one on or off
   macsweep security                   Check security settings, app signatures and startup items
@@ -613,8 +616,8 @@ installed_apps() { app_bundles | in_app_data 0; }
 # ponytail: a removed app that left no such record stays unlisted while its maker has another
 # app installed; so do shared group containers. Uninstalling with macsweep catches both.
 # ponytail: a maker's folder in ~/Library with no ID of theirs left anywhere stays unlisted too.
-orphans() {
-  local L="$HOME/Library" S="$ROOT/Library" f prog root all apps parts live="" progs="" alive="" dead=""
+orphans() {  # prints "item<tab>why it is listed"
+  local why L="$HOME/Library" S="$ROOT/Library" f prog root all apps parts live="" progs="" alive="" dead=""
   for f in $(find "$S/LaunchAgents" "$S/LaunchDaemons" "$L/LaunchAgents" -maxdepth 1 -name "*.plist" 2>/dev/null); do
     prog=$(plist_get "$f" ProgramArguments.0 || plist_get "$f" Program)
     if [ -n "$prog" ] && [ -e "$prog" ]; then
@@ -674,13 +677,13 @@ orphans() {
       else if (((p[1] "." p[2]) in M) && $1 !~ /\/Group Containers\//) {
         sib[NR] = id; if ($1 ~ /(\/Saved Application State|ApplicationRecentDocuments)\/[^\/]*$/ && !installed(id)) WAS[id] } }
     END { for (i = 1; i <= NR; i++) {
-            if (i in gone) print path[i]
-            else if (i in top) { k = norm(base(path[i])); if (length(k) >= 3 && (k in G) && !(k in N)) print path[i] }
-            else if (i in sib) { for (r in WAS) if ((sib[i] == r || index(sib[i], r ".") == 1) && !installed(sib[i])) { print path[i] "\t" r; break } }
+            if (i in gone) print path[i] "\t-\t" (path[i] ~ /^pkg:/ ? "its files are gone" : "its maker has no app installed")
+            else if (i in top) { k = norm(base(path[i])); if (length(k) >= 3 && (k in G) && !(k in N)) print path[i] "\t-\tfolder of a maker with no app installed" }
+            else if (i in sib) { for (r in WAS) if ((sib[i] == r || index(sib[i], r ".") == 1) && !installed(sib[i])) { print path[i] "\t" r "\tfrom " r ", which is no longer installed"; break } }
             else if ((i in plain) && !(i in sys) && path[i] ~ /\/Library\/(Application Support|Caches|Logs)\/[^\/]*$/) {
-              k = norm(base(path[i])); if (length(k) >= 4 && (k in T) && !(k in N)) print path[i] } } }' | sort |
-  while IFS=$'\t' read -r f root; do
-    if [ -n "$root" ]; then
+              k = norm(base(path[i])); if (length(k) >= 4 && (k in T) && !(k in N)) print path[i] "\t-\tnamed after a removed app" } } }' | sort |
+  while IFS=$'\t' read -r f root why; do   # root is "-" when there is none: read would swallow an empty field
+    if [ "$root" != - ]; then
       case $'\n'"$alive$dead" in *$'\n'"$root"$'\n'*) ;; *)
         if APPS="$apps"$'\n'"$parts" inside_app "$root"; then alive="$alive$root"$'\n'; else dead="$dead$root"$'\n'; fi ;;
       esac
@@ -691,7 +694,7 @@ orphans() {
       prog=$(plist_get "$f" ProgramArguments.0 || plist_get "$f" Program)
       if [ -n "$prog" ] && [ -e "$prog" ]; then continue; fi ;;
     esac
-    echo "$f"
+    echo "$f"$'\t'"$why"
   done
 }
 
@@ -711,10 +714,10 @@ inside_app() {  # inside_app ID, with APPS from installed_apps
 dead_app_folders() {
   local d
   for d in $(find "$ROOT/Applications" "$HOME/Applications" -mindepth 1 -maxdepth 1 -type d ! -name "*.app" ! -name "*.localized" 2>/dev/null); do
-    [ -n "$(find "$d" \( -name "*.app" -o -type l \) -print -quit 2>/dev/null)" ] || echo "$d"
+    [ -n "$(find "$d" \( -name "*.app" -o -type l \) -print -quit 2>/dev/null)" ] || echo "$d"$'\t'"no app left inside"
   done
   for d in $(find "$ROOT/Applications" "$HOME/Applications" -maxdepth 2 -type d -name "*.app" -prune 2>/dev/null); do
-    [ -n "$(find "$d" -maxdepth 3 -name Info.plist -print -quit 2>/dev/null)" ] || echo "$d"
+    [ -n "$(find "$d" -maxdepth 3 -name Info.plist -print -quit 2>/dev/null)" ] || echo "$d"$'\t'"half-removed app"
   done
 }
 
@@ -733,16 +736,39 @@ dead_receipts() {
   done
 }
 
-all_leftovers() { dead_app_folders; orphans; }
+# "item<tab>why it is listed" for every leftover.
+leftovers_why() { dead_app_folders; orphans; }
 
-print_items() {
-  local i=0 p
+# A leftover changed within this many days may still be in use (an app run from elsewhere,
+# a sync job), so it is marked and only removed when picked or named.
+RECENT_DAYS="${MACSWEEP_RECENT_DAYS:-30}"
+
+# Date of the newest change to a path or anything inside it.
+changed() { find "$1" -exec stat -f %Sm -t %Y-%m-%d {} + 2>/dev/null | sort | tail -1; }
+
+# Those of the listed items that changed within RECENT_DAYS.
+recent() {
+  local p cut
+  cut=$(date -v-"$RECENT_DAYS"d +%Y-%m-%d)
+  for p in $1; do
+    case "$p" in pkg:*) continue ;; esac
+    if [ "$(changed "$p")" \> "$cut" ]; then echo "$p"; fi
+  done
+}
+
+# Numbered list with size and date of last change, * on recent ones. WHY adds each item's reason.
+print_items() {  # print_items LIST [WHY: "item<tab>reason" lines]
+  local i=0 p d m cut why
+  cut=$(date -v-"$RECENT_DAYS"d +%Y-%m-%d)
   for p in $1; do
     i=$((i + 1))
     case "$p" in
-      pkg:*) printf "  %3s. %8s  installer record %s\n" "$i" "" "${p#pkg:}" ;;
-      *) printf "  %3s. %8s  %s\n" "$i" "$(size_kb "$p" | human)" "$p" ;;
+      pkg:*) printf "  %3s. %8s  %11s  installer record %s\n" "$i" "" "" "${p#pkg:}" ;;
+      *) d=$(changed "$p"); m=" "; if [ "$d" \> "$cut" ]; then m="*"; fi
+         printf "  %3s. %8s  %10s%s  %s\n" "$i" "$(size_kb "$p" | human)" "$d" "$m" "$p" ;;
     esac
+    why=$(echo "${2:-}" | P="$p" awk -F'\t' '$1 == ENVIRON["P"] { print $2; exit }')
+    [ -z "$why" ] || printf "  %26s  %s\n" "" "$why"
   done
 }
 
@@ -755,14 +781,29 @@ for_good_note() {
 }
 
 cmd_leftovers() {
-  local yes=0 items
-  case "${1:-}" in -y|--yes) yes=1 ;; "") ;; *) die "unknown option: $1" ;; esac
-  items=$(all_leftovers)
-  [ -n "$items" ] || { echo "No leftovers of removed apps found."; return 0; }
+  local yes=0 name="" what="all of these" why items new
+  while [ $# -gt 0 ]; do
+    case "$1" in -y|--yes) yes=1 ;; -*) die "unknown option: $1" ;; *) name="$1" ;; esac
+    shift
+  done
+  why=$(leftovers_why)
+  # NAME is matched against the item's own name, not the folders above it.
+  [ -z "$name" ] || why=$(echo "$why" | N="$name" awk -F'\t' '{ n = split($1, a, "/") } index(tolower(a[n]), tolower(ENVIRON["N"]))')
+  items=$(echo "$why" | cut -f1)
+  [ -n "$items" ] || { echo "No leftovers of removed apps found${name:+ with \"$name\" in their name}."; return 0; }
   echo "Leftovers of apps that are no longer installed:"
-  print_items "$items"
+  print_items "$items" "$why"
+  new=$(recent "$items")
+  if [ -n "$new" ]; then
+    echo "* Changed in the last $RECENT_DAYS days, so something may still be using it."
+    if [ -z "$name" ]; then
+      echo "  These stay in place. To remove one, name it: macsweep leftovers NAME"
+      items=$(echo "$items" | grep -vxF -e "$new"); what="the unmarked ones"
+      [ -n "$items" ] || return 0
+    fi
+  fi
   for_good_note "$items"
-  [ "$yes" = 1 ] || confirm "Remove all of these?" || return 0
+  [ "$yes" = 1 ] || confirm "Remove $what?" || return 0
   log "$(date '+%Y-%m-%d %H:%M')  leftovers"
   remove_items "$items"
   echo "A record of what was removed is in $LOG_FILE"
@@ -1275,18 +1316,22 @@ menu_uninstall() {
 }
 
 menu_leftovers() {
-  local items="" scan=1 sel
+  local items="" scan=1 sel why="" new=""
   while :; do
-    if [ "$scan" = 1 ]; then echo; echo "  Looking for leftovers of removed apps..."; items=$(all_leftovers); fi
+    if [ "$scan" = 1 ]; then
+      echo; echo "  Looking for leftovers of removed apps..."
+      why=$(leftovers_why); items=$(echo "$why" | cut -f1); new=$(recent "$items")
+    fi
     [ -n "$items" ] || { say_back "  No leftovers of removed apps found."; return; }
-    print_items "$items"
+    print_items "$items" "$why"
+    [ -z "$new" ] || echo "* Changed in the last $RECENT_DAYS days, so something may still be using it. Not part of \"all\"."
     for_good_note "$items"
     echo
-    ask "Remove which? (numbers, a for all, b to go back): "
+    ask "Remove which? (numbers, a for all${new:+ unmarked}, b to go back): "
     scan=0
     case "$reply" in
       b|B|"") return ;;
-      a|A) sel=$items ;;
+      a|A) sel=$(echo "$items" | grep -vxF -e "$new"); [ -n "$sel" ] || { echo "  All are marked *. Pick by number."; continue; } ;;
       *) sel=$(pick "$items" "$reply") || { echo "  Not a valid choice."; continue; } ;;
     esac
     confirm "Remove $(plural "$(echo "$sel" | grep -c .)" item)?" || continue
