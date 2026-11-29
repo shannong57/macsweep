@@ -393,6 +393,60 @@ grep -q "deleted  .*com.gone.app.helper" "$log" || fail "leftovers not logged: $
 grep -q "forgot   com.gone.pkg" "$log" || fail "forgotten record not logged: $(cat "$log")"
 rm -r "$SL/LaunchDaemons/com.driver.daemon.plist" "$SL/Preferences/com.driver.thing.plist" "$L/Caches/com.stuck.Updater"
 
+# A maker's folder directly in ~/Library (Roblox keeps its installers and unpacked copies of its apps
+# there). Spotlight reports those copies as apps; they must not keep the maker "installed".
+roblox() {
+  app "$L/Roblox/UnzippedBundle" RobloxPlayer com.roblox.RobloxPlayer 1000
+  app "$L/Roblox/UnzippedBundle" RobloxStudio com.Roblox.RobloxStudio 1000
+  mk "$L/Roblox/RobloxPlayer.zip"; mk "$L/Roblox/RobloxStudioInstaller/x"
+}
+roblox
+dry() { "$ms" uninstall "$1" --dry-run | sed '/similar name/,$d'; }   # what it would take, without what it only offers
+app "$A" Roblox com.roblox.RobloxPlayer 5000
+app "$A" RobloxStudio com.Roblox.RobloxStudio 5000
+app "$A" Fonts com.fonts.app 5000; app "$A" Mail2 com.mail.two 5000
+mk "$L/Fonts/keep.ttf"; mk "$L/Mail/keep"; mk "$L/RobloxExtras/keep"; mk "$L/Rob/keep"; mk "$L/com.apple.Roblox/keep"
+mk "$L/Fake/keep"                                    # com.fake still has Stuck installed
+mk "$L/Caches/com.fonts.tool/x"; mk "$L/Caches/com.gone.tool2/x"; mk "$L/Gone/keep"
+mk "$HOME/bin/gonejob"; mk "$L/Jobco/bin/job"; mk "$L/Caches/com.jobco.thing/x"
+echo "ProgramArguments.0=$L/Jobco/bin/job" > "$L/LaunchAgents/com.jobco.agent.plist"
+# An updater in an installed app's data is no install of its own, but its ID is in use.
+app "$L/Application Support/Fake" Updater com.fake.updater 1000
+mk "$R/com.fake.updater.sfl4"; mk "$L/Caches/com.fake.updater/keep"
+stub mdfind 'case "$*" in *application-bundle*) find "$HOME/Library/Roblox" "$HOME/Library/Application Support/Fake" -name "*.app" 2>/dev/null ;; *) exit 2 ;; esac'
+out=$(dry RobloxStudio)
+echo "$out" | grep -q "Library/Roblox" && fail "would take the maker's folder while its other app is installed: $out"
+out=$(dry Roblox)
+echo "$out" | grep -q "Library/Roblox" && fail "would take a folder named like the app while the maker has another: $out"
+"$ms" uninstall RobloxStudio --yes >/dev/null
+[ -d "$L/Roblox/UnzippedBundle/RobloxStudio.app" ] || fail "took the maker's folder with its first app"
+out=$(dry Roblox)
+echo "$out" | grep -q "  $L/Roblox$" || fail "uninstall misses the maker's folder in ~/Library: $out"
+echo "$out" | grep -q "RobloxExtras\$\|Library/Rob\$\|com.apple.Roblox\|Library/Fake\$" && fail "would take a folder that only partly matches: $out"
+"$ms" uninstall Roblox --dry-run | grep -q "RobloxExtras" || fail "similar-named ~/Library folder not offered"
+dry Fonts | grep -q "Library/Fonts" && fail "would take a system folder named like the app"
+dry Mail2 | grep -q "Library/Mail" && fail "would take a system folder named like the maker"
+"$ms" uninstall Roblox --yes >/dev/null
+[ ! -e "$L/Roblox" ] || fail "maker's folder in ~/Library left behind"
+grep -q "trash    $L/Roblox$" "$log" || fail "maker's folder not logged: $(cat "$log")"
+# The same folder when the app was removed some other way.
+roblox; rm -rf "$A/Fonts.app" "$A/Mail2.app"; mk "$L/Caches/com.mail.two/x"
+out=$("$ms" leftovers </dev/null 2>&1 || true)
+echo "$out" | grep -q "  $L/Roblox$" || fail "leftovers misses the maker's folder in ~/Library: $out"
+echo "$out" | grep -q "  $L/Gone$" || fail "leftovers misses a folder named after a gone maker: $out"
+echo "$out" | grep -q "Library/Fonts\$\|Library/Mail\$\|RobloxExtras\|Library/Rob\$\|com.apple.Roblox\|Library/Fake\$\|Library/Jobco\$\|com.fake.updater\|Application Support/Fake" &&
+  fail "leftovers lists a ~/Library folder it should keep: $out"
+"$ms" leftovers --yes >/dev/null
+[ ! -e "$L/Roblox" ] && [ ! -e "$L/Gone" ] || fail "maker's folder not moved by leftovers"
+grep -q "trash    $L/Gone$" "$log" || fail "leftover folder not logged: $(cat "$log")"
+for p in Fonts/keep.ttf Mail/keep RobloxExtras/keep Rob/keep com.apple.Roblox/keep Fake/keep Jobco/bin/job Caches/com.fake.updater/keep \
+         "Application Support/Fake/Updater.app/Contents/Info.plist"; do
+  [ -f "$L/$p" ] || fail "leftovers took a ~/Library folder it should keep: $p"
+done
+rm -rf "$L/Fonts" "$L/Mail" "$L/RobloxExtras" "$L/Rob" "$L/com.apple.Roblox" "$L/Fake" "$L/Jobco" "$L/LaunchAgents/com.jobco.agent.plist" \
+       "$L/Application Support/Fake" "$L/Caches/com.fake.updater" "$R/com.fake.updater.sfl4" "$HOME/bin/gonejob"
+printf '#!/bin/sh\nexit 2\n' > "$root/bin/mdfind"
+
 stub brew '[ "$1" = outdated ] && echo "git (2.1) < 2.2"'
 stub softwareupdate 'printf "Software Update found:\n* Label: macOS 99.1\n\tTitle: macOS\n"'
 out=$(menu "3\n2\n\nb\nq\n")
