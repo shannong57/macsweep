@@ -782,7 +782,12 @@ stub system_profiler 'printf "Power:\n    AC Charger Information:\n"'
 "$ms" performance | grep -q "Battery" && fail "battery shown on a Mac without one"
 
 # Leftovers: why each is listed, recently changed ones marked and left alone, and a name filter.
-"$ms" leftovers --yes >/dev/null 2>&1 || true   # start from whatever earlier tests left
+# A tab in a name must not get the path listed cut short, where it would name another file.
+mkdir -p "$A/Tab"$'\t'"Folder" "$A/Half"$'\t'"x.app"; mk "$L/Caches/com.tabgone.app"$'\t'"x/keep"; mk "$L/Tabgone"$'\t'"x/keep"; mk "$L/Caches/com.tabgone.real/x"
+out=$("$ms" leftovers --yes 2>&1 || true)   # also clears whatever earlier tests left
+echo "$out" | grep -q "/Tab$\|/Half$\|com.tabgone.app$\|/Tabgone$" && fail "listed a path cut at a tab: $out"
+[ -d "$A/Tab"$'\t'"Folder" ] && [ -d "$A/Half"$'\t'"x.app" ] && [ -f "$L/Caches/com.tabgone.app"$'\t'"x/keep" ] && [ -f "$L/Tabgone"$'\t'"x/keep" ] || fail "removed an item with a tab in its name"
+[ ! -e "$L/Caches/com.tabgone.real" ] || fail "tab check hid an ordinary leftover"
 unset MACSWEEP_RECENT_DAYS
 mk "$L/Caches/com.oldgone.thing/x"; find "$L/Caches/com.oldgone.thing" -exec touch -t 202001010000 {} +
 mk "$L/Caches/com.newgone.thing/x"; mk "$L/Caches/com.newgone.other/x"
