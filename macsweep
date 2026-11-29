@@ -6,7 +6,7 @@
 set -uf      # no globbing: every path below is literal
 IFS=$'\n'    # split lists on newlines only, so paths may contain spaces
 
-VERSION="0.15.0"
+VERSION="0.15.1"
 CATEGORIES=$'caches\nlogs\ntrash\nxcode\ndevcaches\nappcaches'
 OPTIN=backups   # cleaned only when named: never part of "clean all"
 MENU=0       # 1 when running inside the menu, which is always interactive
@@ -661,6 +661,8 @@ orphans() {  # prints "item<tab>why it is listed"
                                        ID[f[1]]; split(f[1], p, "."); if (is_id(f[1]) && maker_gone(f[1])) G[norm(p[2])] }
             n = split(tolower(ENVIRON["LIVE"]), a, "\n")
             for (i = 1; i <= n; i++) { split(a[i], p, "."); if (p[2] != "") LV[p[1] "." p[2]] } }
+    # A tab in a name would cut the path short and point at some other file: never listed.
+    NF > 1 + ($1 ~ /\/Group Containers\/[^\/]*$/) { next }
     { path[NR] = $1
       if (index($1, ENVIRON["LIB"]) == 1 && !index(substr($1, length(ENVIRON["LIB"]) + 1), "/")) { top[NR] = 1; next }
       id = base($1); if (index($1, ENVIRON["SYS"]) == 1 || sub(/^pkg:/, "", id)) sys[NR] = 1
@@ -711,12 +713,12 @@ inside_app() {  # inside_app ID, with APPS from installed_apps
 # Folders in Applications that no longer hold an app: a maker's folder whose apps are gone, or
 # an app an interrupted uninstall left half removed. iPhone apps keep Info.plist deeper inside;
 # Chrome and Edge recreate their empty "* Apps.localized" folders.
-dead_app_folders() {
+dead_app_folders() {  # prints "folder<tab>why", so never a folder with a tab in its name
   local d
-  for d in $(find "$ROOT/Applications" "$HOME/Applications" -mindepth 1 -maxdepth 1 -type d ! -name "*.app" ! -name "*.localized" 2>/dev/null); do
+  for d in $(find "$ROOT/Applications" "$HOME/Applications" -mindepth 1 -maxdepth 1 -type d ! -name "*.app" ! -name "*.localized" ! -name $'*\t*' 2>/dev/null); do
     [ -n "$(find "$d" \( -name "*.app" -o -type l \) -print -quit 2>/dev/null)" ] || echo "$d"$'\t'"no app left inside"
   done
-  for d in $(find "$ROOT/Applications" "$HOME/Applications" -maxdepth 2 -type d -name "*.app" -prune 2>/dev/null); do
+  for d in $(find "$ROOT/Applications" "$HOME/Applications" -maxdepth 2 -type d -name "*.app" -prune 2>/dev/null | grep -v $'\t'); do
     [ -n "$(find "$d" -maxdepth 3 -name Info.plist -print -quit 2>/dev/null)" ] || echo "$d"$'\t'"half-removed app"
   done
 }
