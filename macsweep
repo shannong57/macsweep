@@ -35,7 +35,7 @@ Usage:
   macsweep startup [enable|disable LABEL]  List startup items, or turn one on or off
   macsweep security [--scan]          Check security settings, Apple's malware protection, app
                                       signatures, startup and login items and cron jobs
-      --scan                          Slower: also ask Gatekeeper about every app, scan with ClamAV
+      --scan                          Much slower (half an hour or more with ClamAV): also ask Gatekeeper about every app, scan with ClamAV
                                       if installed (brew install clamav; its definitions are
                                       fetched from clamav.net each time), and look up flagged files
                                       on VirusTotal if MACSWEEP_VT_KEY holds your API key. Only
@@ -1088,7 +1088,7 @@ vt_lookup() {  # vt_lookup FILE
   [ -n "$h" ] || { echo "?   couldn't read it"; return; }
   # The key goes in on stdin so it never shows in the process list.
   r=$(printf 'header = "x-apikey: %s"\n' "$MACSWEEP_VT_KEY" | curl -s -m 20 -K - "https://www.virustotal.com/api/v3/files/$h" 2>/dev/null)
-  n=$(echo "$r" | tr '{,' '\n\n' | awk 'f && /"malicious":/ { gsub(/[^0-9]/, ""); print; exit } /"last_analysis_stats"/ { f = 1 }')
+  n=$(echo "$r" | tr '{,' '\n' | awk 'f && /"malicious":/ { gsub(/[^0-9]/, ""); print; exit } /"last_analysis_stats"/ { f = 1 }')
   case "$n" in
     "") case "$r" in *NotFoundError*) echo "-   not known to VirusTotal" ;; *) echo "?   VirusTotal didn't answer (key or daily limit?)" ;; esac ;;
     0) echo "ok  none of VirusTotal's scanners flag it" ;;
@@ -1117,7 +1117,7 @@ deep_scan() {
   bad=$(rejected_apps)
   if [ -n "$bad" ]; then
     echo "$bad" | awk -F'\t' '{ printf "  %-32s %s\n", ($1 == "" ? "! rejected" : $1), $2 }'
-    echo "  macOS would refuse to open these if they were downloaded today: not notarized by Apple."
+    echo "  macOS would refuse to open these if they were downloaded today: unsigned, damaged or not notarized by Apple."
   else
     echo "  ok  Every app passes."
   fi
@@ -1131,7 +1131,7 @@ deep_scan() {
     mkdir -p "$(dirname "$conf")" && echo "DatabaseMirror database.clamav.net" > "$conf"
     echo "  Fetching today's definitions from clamav.net..."
     freshclam --config-file="$conf" --quiet >/dev/null 2>&1 || echo "  ?   Couldn't update them. Scanning with the ones already here."
-    echo "  Scanning apps, Downloads and startup folders. This takes a while..."
+    echo "  Scanning apps, Downloads and startup folders. This can take half an hour or more..."
     # shellcheck disable=SC2046  # one folder per line
     out=$(clamscan -r -i --no-summary $(ls -d "$ROOT/Applications" "$HOME/Applications" "$HOME/Downloads" "$HOME/Library/LaunchAgents" \
       "$ROOT/Library/LaunchAgents" "$ROOT/Library/LaunchDaemons" "$ROOT/Users/Shared" 2>/dev/null) 2>/dev/null); rc=$?
