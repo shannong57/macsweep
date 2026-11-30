@@ -79,7 +79,7 @@ Everything in the menu that can run unattended also has a direct command.
 | `macsweep dupes [PATH] [--min MB]` | List files with identical contents (report only, never deletes) |
 | `macsweep uninstall APP [--yes]` | Remove an app and everything it left behind. `--dry-run` shows what would go and removes nothing |
 | `macsweep leftovers [NAME] [--yes]` | Remove what already-removed apps left behind. Each item shows why it is listed and when it last changed. `NAME` keeps only items with it in their name. Items changed in the last 30 days are marked `*` and stay in place unless named (`MACSWEEP_RECENT_DAYS` changes the 30) |
-| `macsweep security` | Report on security settings, app signatures and startup items |
+| `macsweep security [--scan]` | Report on security settings, Apple's malware protection (XProtect), app signatures, startup and login items and cron jobs. `--scan` is slower: it also asks Gatekeeper about every app, scans apps, Downloads and startup folders with ClamAV if installed (`brew install clamav`), and looks up flagged files on VirusTotal if `MACSWEEP_VT_KEY` holds your API key. Only that lookup sends anything off your Mac: the files' checksums. Neither is a full malware scanner |
 | `macsweep performance` | Report what's using CPU, memory and disk right now |
 | `macsweep updates` | List what's outdated (report only) |
 | `macsweep startup` | List startup items |
