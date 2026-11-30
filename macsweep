@@ -6,7 +6,7 @@
 set -uf      # no globbing: every path below is literal
 IFS=$'\n'    # split lists on newlines only, so paths may contain spaces
 
-VERSION="0.15.1"
+VERSION="0.16.0"
 CATEGORIES=$'caches\nlogs\ntrash\nxcode\ndevcaches\nappcaches'
 OPTIN=backups   # cleaned only when named: never part of "clean all"
 MENU=0       # 1 when running inside the menu, which is always interactive
@@ -33,7 +33,13 @@ Usage:
                                       in place unless NAME is given.
   macsweep updates                    List outdated Homebrew, App Store and macOS items
   macsweep startup [enable|disable LABEL]  List startup items, or turn one on or off
-  macsweep security                   Check security settings, app signatures and startup items
+  macsweep security [--scan]          Check security settings, Apple's malware protection, app
+                                      signatures, startup and login items and cron jobs
+      --scan                          Slower: also ask Gatekeeper about every app, scan with ClamAV
+                                      if installed (brew install clamav; its definitions are
+                                      fetched from clamav.net each time), and look up flagged files
+                                      on VirusTotal if MACSWEEP_VT_KEY holds your API key. Only
+                                      that lookup sends anything: the files' checksums.
   macsweep performance                Show what's using CPU, memory and disk right now
   macsweep help | version
 
@@ -859,7 +865,7 @@ cmd_updates() {
 }
 
 # Who signed a program. A leading ! marks one that deserves a look.
-# ponytail: a script run through /bin/sh shows Apple as signer; read the arguments if that matters.
+# ponytail: a script run through /bin/sh shows Apple as signer; list_startup only checks where it lives.
 signer() {
   local p="$1" who
   [ -n "$p" ] || { echo "unknown program"; return; }
@@ -871,9 +877,15 @@ signer() {
   echo "$who" | sed 's/^Developer ID Application: //; s/ ([A-Z0-9]*)$//'
 }
 
+# Malware likes to start from a hidden or temporary folder. So do a few honest tools (~/.docker).
+odd_place() {
+  case "$1" in /tmp/*|/private/tmp/*|/var/tmp/*|/private/var/tmp/*|/Users/Shared/*|*/.[!./]*/*) return 0 ;; esac
+  return 1
+}
+
 # "kind<tab>on|off<tab>label<tab>signer<tab>plist" per launch agent and daemon.
 list_startup() {
-  local dir kind plist label prog state off_gui off_sys off
+  local dir kind plist label prog state off_gui off_sys off who i
   off_gui=$(launchctl print-disabled "gui/$(id -u)" 2>/dev/null | awk -F'"' '/=> (disabled|true)/ { print $2 }')
   off_sys=$(launchctl print-disabled system 2>/dev/null | awk -F'"' '/=> (disabled|true)/ { print $2 }')
   for dir in "$HOME/Library/LaunchAgents" "$ROOT/Library/LaunchAgents" "$ROOT/Library/LaunchDaemons"; do
@@ -883,7 +895,17 @@ list_startup() {
       prog=$(plist_get "$plist" Program || plist_get "$plist" ProgramArguments.0)
       state=on
       if echo "$off" | grep -qxF -- "$label"; then state=off; fi
-      printf "%s\t%s\t%s\t%s\t%s\n" "$kind" "$state" "$label" "$(signer "$prog")" "$plist"
+      who=$(signer "$prog")
+      case "$who" in "!"*) ;; *)
+        if odd_place "$prog"; then who="! hidden or temp folder"; else
+          case "${prog##*/}" in sh|bash|zsh|osascript|python*|perl|ruby|node)   # judge the script it was handed
+            for i in 1 2; do
+              if odd_place "$(plist_get "$plist" "ProgramArguments.$i")"; then who="! hidden or temp folder"; fi
+            done ;;
+          esac
+        fi ;;
+      esac
+      printf "%s\t%s\t%s\t%s\t%s\n" "$kind" "$state" "$label" "$who" "$plist"
     done
   done
 }
@@ -896,9 +918,46 @@ print_startup() {
     printf "  %3s. %-4s %-50.50s %s\n" "$i" "$state" "$label" "$who"
   done
   echo
-  echo "  ! means worth a look: the program is unsigned, damaged or gone."
-  # ponytail: login items aren't listed; asking System Events for them takes about 100 seconds.
-  echo "  Login items are in System Settings > General > Login Items."
+  echo "  ! means worth a look: the program is unsigned, damaged, gone or kept in a hidden or temporary folder."
+  echo
+  echo "  Login items"
+  print_login_items 0
+  echo "  Change them in System Settings > General > Login Items."
+}
+
+# "name<tab>developer" per login item of this user that is turned on, read from the record macOS
+# keeps of them (given on stdin). The developer is "! ..." when macOS has no signing team for it.
+# ponytail: Apple's own have no team either, so anything named com.apple.* is taken on trust.
+login_items() {
+  U="$(id -u)" awk '
+    function out() { if (on && type && !apple && name != "" && url !~ /^\/System\//)
+                       print name "\t" (team == "" ? "! no developer on record" : (dev == "(null)" ? team : dev)); name = "" }
+    /Records for UID/ { out(); mine = ($4 == ENVIRON["U"]) }
+    /^ #[0-9]+:/ { out(); on = 0; type = 0; apple = 0; team = ""; dev = ""; url = "" }
+    !mine { next }
+    /^ +Name: / { sub(/^ +Name: /, ""); name = $0 }
+    /^ +Developer Name: / { sub(/^ +Developer Name: /, ""); dev = $0 }
+    /^ +Team Identifier: / { team = $NF }
+    /^ +Type: (app|login item) / { type = 1 }
+    /^ +Disposition: \[enabled, allowed/ { on = 1 }
+    /^ +Identifier: [0-9]*\.com\.apple\./ { apple = 1 }
+    /^ +URL: / { sub(/^ +URL: /, ""); url = $0 }
+    END { out() }' | sort -u
+}
+
+# All of them, or with FLAGGED=1 only those worth a look.
+# ponytail: sfltool wants an admin on macOS 13 and 14; there this says it could not check.
+print_login_items() {  # print_login_items FLAGGED
+  local btm items
+  btm=$(sfltool dumpbtm 2>/dev/null)
+  [ -n "$btm" ] || { echo "  ?   Couldn't check."; return; }
+  items=$(echo "$btm" | login_items)
+  [ "$1" = 0 ] || items=$(echo "$items" | awk -F'\t' 'index($2, "!") == 1')
+  if [ -z "$items" ]; then
+    if [ "$1" = 0 ]; then echo "  None."; else echo "  ok  Nothing flagged."; fi
+    return
+  fi
+  echo "$items" | awk -F'\t' '{ printf "  %-30s %s\n", $1, $2 }'
 }
 
 # Turn one item on or off. Daemons belong to the whole Mac, so those only get the command.
@@ -952,23 +1011,41 @@ setting() {  # setting NAME OUTPUT TEXT-WHEN-ON HOW-TO-FIX
 
 flagged_startup() { list_startup | awk -F'\t' 'index($4, "!") == 1'; }
 
+# "problem<tab>app" for apps with no good signature.
 # Apple's apps are left out by list_apps. Xcode is checked with the rest.
 flagged_apps() {
   local kb a who
   list_apps | while IFS=$'\t' read -r kb a; do
     who=$(signer "$a")
-    case "$who" in !*) printf "  %-20s %s\n" "$who" "$a" ;; esac
+    case "$who" in !*) printf "%s\t%s\n" "$who" "$a" ;; esac
   done
 }
 
-# $1 is the rows from flagged_startup, numbered so the menu can act on them.
+# Apple's own malware protection: how fresh its definitions are, and whether it still scans.
+# ponytail: the xprotect command came with macOS 15; older ones get "couldn't check".
+xprotect_lines() {
+  local v d
+  v=$(xprotect version 2>/dev/null)   # Version: 5377 Installed: 2026-11-21 01:22:21 +0000
+  d=$(echo "$v" | sed -n 's/.*Installed: \([0-9-]*\).*/\1/p')
+  if [ -z "$d" ]; then
+    echo "  ?   Malware definitions (XProtect): couldn't check"
+  elif [ "$d" \< "$(date -v-60d +%Y-%m-%d)" ]; then   # Apple ships new ones every week or two
+    echo "  !   Malware definitions (XProtect) were last updated $d. Check System Settings > General > Software Update > Automatic Updates."
+  else
+    echo "  ok  Malware definitions (XProtect) are current: $(echo "$v" | sed -n 's/.*Version: \([0-9]*\).*/version \1, /p')updated $d"
+  fi
+  setting "macOS malware scanning (XProtect)" "$(xprotect status 2>/dev/null)" "background scans: enabled" "Updating macOS should turn it back on."
+}
+
+# $1 is the rows from flagged_startup, numbered so the menu can act on them. $2 is flagged_apps.
 print_security() {
-  local apps profiles i=0 kind state label who plist
+  local profiles cron i=0 kind state label who plist
   echo "  Mac settings"
   setting "Gatekeeper" "$(spctl --status 2>/dev/null)" "assessments enabled" "Turn it on in System Settings > Privacy & Security."
   setting "System Integrity Protection" "$(csrutil status 2>/dev/null)" "status: enabled" "Turning it back on needs Recovery mode: csrutil enable"
   setting "FileVault" "$(fdesetup status 2>/dev/null)" "FileVault is On" "Turn it on in System Settings > Privacy & Security."
   setting "Firewall" "$("$ROOT/usr/libexec/ApplicationFirewall/socketfilterfw" --getglobalstate 2>/dev/null)" "is enabled" "Turn it on in System Settings > Network > Firewall."
+  xprotect_lines
   echo
   echo "  Configuration profiles (your account only)"
   profiles=$(profiles list 2>/dev/null)
@@ -979,8 +1056,7 @@ print_security() {
   esac
   echo
   echo "  Apps"
-  apps=$(flagged_apps)
-  if [ -n "$apps" ]; then echo "$apps"; else echo "  ok  All signed."; fi
+  if [ -n "$2" ]; then echo "$2" | awk -F'\t' '{ printf "  %-20s %s\n", $1, $2 }'; else echo "  ok  All signed."; fi
   echo
   echo "  Startup items"
   if [ -z "$1" ]; then
@@ -992,14 +1068,109 @@ print_security() {
     done
   fi
   echo
+  echo "  Login items"
+  print_login_items 1
+  echo
+  echo "  Scheduled jobs (cron)"
+  cron=$(crontab -l 2>/dev/null | grep -cv '^[[:space:]]*\(#.*\)\{0,1\}$')
+  if [ "${cron:-0}" = 0 ]; then echo "  ok  None."; else echo "  !   Cron has $(plural "$cron" job) set to run. Rare on a Mac. See them with: crontab -l"; fi
+  echo
   echo "  ! means worth a look, not that it's harmful. Plenty of good apps are unsigned or fail this check."
-  echo "  This is not a malware scan: it checks settings and signatures only. macOS runs its own"
-  echo "  malware protection. If you're worried, use a dedicated scanner such as Malwarebytes."
+  echo "  This is not a malware scan: it checks settings, signatures and what starts by itself."
+  echo "  macOS runs its own malware protection. For more: macsweep security --scan, or a dedicated"
+  echo "  scanner such as Malwarebytes."
+}
+
+# What VirusTotal's scanners said about a file, by its checksum. The file itself is not sent.
+vt_lookup() {  # vt_lookup FILE
+  local h r n
+  h=$(shasum -a 256 "$1" 2>/dev/null | cut -d' ' -f1)
+  [ -n "$h" ] || { echo "?   couldn't read it"; return; }
+  # The key goes in on stdin so it never shows in the process list.
+  r=$(printf 'header = "x-apikey: %s"\n' "$MACSWEEP_VT_KEY" | curl -s -m 20 -K - "https://www.virustotal.com/api/v3/files/$h" 2>/dev/null)
+  n=$(echo "$r" | tr '{,' '\n\n' | awk 'f && /"malicious":/ { gsub(/[^0-9]/, ""); print; exit } /"last_analysis_stats"/ { f = 1 }')
+  case "$n" in
+    "") case "$r" in *NotFoundError*) echo "-   not known to VirusTotal" ;; *) echo "?   VirusTotal didn't answer (key or daily limit?)" ;; esac ;;
+    0) echo "ok  none of VirusTotal's scanners flag it" ;;
+    *) echo "!   $(plural "$n" scanner) on VirusTotal call it malicious" ;;
+  esac
+}
+
+# "reason<tab>app" for apps Gatekeeper would turn away. About a second per app.
+rejected_apps() {
+  local kb a r
+  list_apps | while IFS=$'\t' read -r kb a; do
+    r=$(spctl -a -t exec -vv "$a" 2>&1)
+    case "$r" in
+      *": accepted"*) ;;
+      *) printf "%s\t%s\n" "$(echo "$r" | sed -n 's/^source=/! /p' | head -n 1)" "$a" ;;
+    esac
+  done
+}
+
+# The slow checks. $1 is flagged_startup's rows, $2 flagged_apps'.
+# ponytail: ClamAV knows little Mac malware and VirusTotal only exact known files; neither clears a Mac.
+deep_scan() {
+  local a bad="" files="" f n=0 out rc plist exe conf
+  echo
+  echo "  Gatekeeper's verdict on each app"
+  bad=$(rejected_apps)
+  if [ -n "$bad" ]; then
+    echo "$bad" | awk -F'\t' '{ printf "  %-32s %s\n", ($1 == "" ? "! rejected" : $1), $2 }'
+    echo "  macOS would refuse to open these if they were downloaded today: not notarized by Apple."
+  else
+    echo "  ok  Every app passes."
+  fi
+  echo
+  echo "  File scan (ClamAV)"
+  if ! command -v clamscan >/dev/null 2>&1; then
+    echo "  -   Not installed, so no files were scanned. To add it: brew install clamav"
+  else
+    # Its definitions change daily, and Homebrew installs none. freshclam wants a config file.
+    conf="$(dirname "$LOG_FILE")/freshclam.conf"
+    mkdir -p "$(dirname "$conf")" && echo "DatabaseMirror database.clamav.net" > "$conf"
+    echo "  Fetching today's definitions from clamav.net..."
+    freshclam --config-file="$conf" --quiet >/dev/null 2>&1 || echo "  ?   Couldn't update them. Scanning with the ones already here."
+    echo "  Scanning apps, Downloads and startup folders. This takes a while..."
+    # shellcheck disable=SC2046  # one folder per line
+    out=$(clamscan -r -i --no-summary $(ls -d "$ROOT/Applications" "$HOME/Applications" "$HOME/Downloads" "$HOME/Library/LaunchAgents" \
+      "$ROOT/Library/LaunchAgents" "$ROOT/Library/LaunchDaemons" "$ROOT/Users/Shared" 2>/dev/null) 2>/dev/null); rc=$?
+    out=$(echo "$out" | grep ' FOUND$')
+    if [ -n "$out" ]; then echo "$out" | sed 's/^/  !   /'
+    elif [ "$rc" = 0 ]; then echo "  ok  Nothing found."
+    else echo "  ?   ClamAV couldn't finish, so this says nothing either way. Run clamscan by hand to see why."
+    fi
+  fi
+  echo
+  echo "  VirusTotal lookup of flagged files"
+  for a in $(echo "$2"$'\n'"$bad" | cut -f2 | sort -u); do
+    exe=$(plist_get "$a/Contents/Info.plist" CFBundleExecutable)
+    [ -z "$exe" ] || files="$files$a/Contents/MacOS/$exe"$'\n'
+  done
+  for plist in $(echo "$1" | cut -f5); do
+    f=$(plist_get "$plist" Program || plist_get "$plist" ProgramArguments.0)
+    [ ! -f "$f" ] || files="$files$f"$'\n'
+  done
+  if [ -z "$files" ]; then echo "  ok  Nothing was flagged, so nothing to look up."
+  elif [ -z "${MACSWEEP_VT_KEY:-}" ]; then
+    echo "  -   Skipped: no API key. Get a free one at virustotal.com, then: export MACSWEEP_VT_KEY=your-key"
+  else
+    for f in $files; do
+      n=$((n + 1)); [ "$n" -le 4 ] || sleep 16   # the free key allows 4 lookups a minute
+      printf "  %s\n        %s\n" "$(vt_lookup "$f")" "$f"
+    done
+  fi
+  echo
+  echo "  A clean result here doesn't prove a Mac is clean: these catch known threats only."
 }
 
 cmd_security() {
+  local scan=0 rows apps
+  case "${1:-}" in --scan) scan=1 ;; "") ;; *) die "unknown option: $1" ;; esac
   echo "  Checking..."
-  print_security "$(flagged_startup)"
+  rows=$(flagged_startup); apps=$(flagged_apps)
+  print_security "$rows" "$apps"
+  [ "$scan" = 0 ] || deep_scan "$rows" "$apps"
 }
 
 # Stops an item starting and bins its plist. The program it ran is left for the user to judge.
@@ -1544,10 +1715,10 @@ menu_maintenance() {
 }
 
 menu_security() {
-  local rows="" scan=1 row kind state label who plist
+  local rows="" apps="" scan=1 row kind state label who plist
   while :; do
-    if [ "$scan" = 1 ]; then echo; echo "  Checking..."; rows=$(flagged_startup); fi
-    print_security "$rows"
+    if [ "$scan" = 1 ]; then echo; echo "  Checking..."; rows=$(flagged_startup); apps=$(flagged_apps); fi
+    print_security "$rows" "$apps"
     echo
     if [ -z "$rows" ]; then ask "Press Return to go back: "; return; fi
     ask "Remove which startup item? (number, b to go back): "
@@ -1755,7 +1926,7 @@ case "$cmd" in
   leftovers) cmd_leftovers "$@" ;;
   updates) cmd_updates ;;
   startup) cmd_startup "$@" ;;
-  security) cmd_security ;;
+  security) cmd_security "$@" ;;
   performance) cmd_performance ;;
   version|--version) echo "macsweep $VERSION" ;;
   help|-h|--help)    usage ;;

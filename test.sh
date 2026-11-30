@@ -25,7 +25,7 @@ ln -s "$outside" "$HOME/Library/Developer/Xcode/DerivedData" 2>/dev/null \
 ms="$here/macsweep"
 # No test may ask a real Xcode to delete simulators.
 mkdir -p "$root/bin"
-for c in xcode-select xcrun mdfind; do printf '#!/bin/sh\nexit 2\n' > "$root/bin/$c"; chmod +x "$root/bin/$c"; done
+for c in xcode-select xcrun mdfind sfltool xprotect crontab; do printf '#!/bin/sh\nexit 2\n' > "$root/bin/$c"; chmod +x "$root/bin/$c"; done
 export PATH="$root/bin:$PATH"
 
 out=$("$ms" scan); echo "$out" | grep -q "caches" || fail "scan output: $out"
@@ -567,6 +567,105 @@ stub profiles 'exit 1'
 "$ms" security | grep -q "?   Couldn" || fail "failed profile check read as fine"
 stub spctl 'exit 1'
 "$ms" security | grep -q "?   Gatekeeper" || fail "failed Gatekeeper check read as fine"
+
+# Apple's malware protection, login items, cron jobs and programs in odd places.
+echo "$out" | grep -q "?   Malware definitions" || fail "unreadable XProtect read as fine: $out"
+echo "$out" | grep -A1 "Login items" | grep -q "?   Couldn't check" || fail "unreadable login items read as fine: $out"
+stub xprotect 'case "$1" in version) echo "Version: 5377 Installed: ${XP_DATE:-2020-01-01} 01:22:21 +0000" ;; status) echo "XProtect launch scans: enabled"; echo "XProtect background scans: ${XP_BG:-enabled}" ;; esac'
+stub crontab 'echo "# a comment"; echo; echo "* * * * * /tmp/x"'
+stub sfltool 'cat "$BTM"'
+export BTM="$root/btm"
+cat > "$BTM" <<EOF
+ Records for UID 0 : AAAA
+ #1:
+                 Name: Other User Item
+                 Type: app (0x2)
+          Disposition: [enabled, allowed, notified] (0xb)
+           Identifier: 2.com.other.item
+                  URL: /Applications/Other.app
+ Records for UID $(id -u) : BBBB
+ #1:
+                 Name: Good Helper
+       Developer Name: Good Inc.
+      Team Identifier: ABCDE12345
+                 Type: login item (0x4)
+          Disposition: [enabled, allowed, notified] (0xb)
+           Identifier: 4.com.good.helper
+                  URL: Contents/Library/LoginItems/Good Helper.app
+ #2:
+                 Name: Sneaky
+       Developer Name: (null)
+                 Type: app (0x2)
+          Disposition: [enabled, allowed, notified] (0xb)
+           Identifier: 2.com.sneaky.app
+                  URL: /Users/Shared/Sneaky.app
+ #3:
+                 Name: WeatherMenu
+       Developer Name: (null)
+                 Type: login item (0x4)
+          Disposition: [enabled, allowed, notified] (0xb)
+           Identifier: 4.com.apple.weather.menu
+ #4:
+                 Name: Switched Off
+                 Type: app (0x2)
+          Disposition: [enabled, disallowed, notified] (0x9)
+           Identifier: 2.com.off.app
+ #5:
+                 Name: Some Daemon
+                 Type: legacy daemon (0x10010)
+          Disposition: [enabled, allowed, notified] (0xb)
+           Identifier: 16.com.some.daemon
+EOF
+mk "$HOME/.hid/prog"; agent "$UA" com.fake.hidden "$HOME/.hid/prog"
+out=$("$ms" security)
+echo "$out" | grep -q "!   Malware definitions (XProtect) were last updated 2020-01-01" || fail "stale XProtect not flagged: $out"
+echo "$out" | grep -q "ok  macOS malware scanning (XProtect) is on" || fail "XProtect scanning not shown: $out"
+echo "$out" | grep -q "Sneaky  *! no developer on record" || fail "login item with no developer not flagged: $out"
+echo "$out" | grep -q "Good Helper\|WeatherMenu\|Other User Item\|Switched Off\|Some Daemon" && fail "flagged a login item it should not: $out"
+echo "$out" | grep -q "!   Cron has 1 job set to run" || fail "cron job not flagged: $out"
+echo "$out" | grep -q "! hidden or temp folder com.fake.hidden" || fail "program in a hidden folder not flagged: $out"
+out=$(XP_DATE=$(date +%Y-%m-%d) XP_BG=disabled "$ms" security)
+echo "$out" | grep -q "ok  Malware definitions (XProtect) are current: version 5377" || fail "fresh XProtect not shown: $out"
+echo "$out" | grep -q "!   macOS malware scanning (XProtect) is off" || fail "XProtect scanning off not flagged: $out"
+out=$("$ms" startup)
+echo "$out" | grep -q "Good Helper  *Good Inc." || fail "startup doesn't list login items: $out"
+echo "$out" | grep -q "Other User Item\|WeatherMenu\|Switched Off" && fail "startup lists a login item it should not: $out"
+rm -rf "$HOME/.hid" "$UA/com.fake.hidden.plist"; stub crontab 'exit 1'; stub sfltool 'exit 1'
+"$ms" security | grep -q "ok  None\.$" || fail "no cron jobs not shown"
+
+# --scan: Gatekeeper's verdict per app, ClamAV when installed, VirusTotal only with a key.
+stub spctl 'case "$*" in *nosig*) echo "x: rejected"; echo "source=no usable signature" ;; *-a*) echo "x: accepted"; echo "source=Notarized Developer ID" ;; *) echo "assessments enabled" ;; esac'
+stub clamscan 'echo "$HOME/Downloads/evil.dmg: Osx.Test FOUND"; echo "some warning"; exit 1'
+stub freshclam 'exit 1'
+stub curl 'cat > "$root/curl.in"; echo "{\"data\": {\"attributes\": {\"total_votes\": {\"malicious\": 9}, \"last_analysis_stats\": {\"harmless\": 60, \"malicious\": ${VT_BAD:-3}}}}}"'
+export root
+: > "$calls"
+out=$("$ms" security --scan)
+echo "$out" | grep "nosig.app" | grep -q "! no usable signature" || fail "app Gatekeeper rejects not flagged: $out"
+echo "$out" | grep -q "no usable signature.*Stuck.app" && fail "accepted app flagged: $out"
+echo "$out" | grep -q "!   $HOME/Downloads/evil.dmg: Osx.Test FOUND" || fail "ClamAV hit not shown: $out"
+echo "$out" | grep -q "some warning" && fail "ClamAV noise shown: $out"
+echo "$out" | grep -q "?   Couldn't update them" || fail "failed definitions update not reported: $out"
+grep -q "^freshclam --config-file=.*macsweep/freshclam.conf --quiet" "$calls" || fail "definitions not updated before the scan"
+echo "$out" | grep -q "Skipped: no API key" || fail "no hint about the VirusTotal key: $out"
+grep -q "^curl" "$calls" && fail "looked files up on VirusTotal without a key"
+echo "$out" | grep -qi "no malware\|clean bill\|you are safe\|is clean\." && fail "scan claims safety: $out"
+stub clamscan 'exit 0'
+out=$(MACSWEEP_VT_KEY=sekrit "$ms" security --scan)
+echo "$out" | grep -A5 "File scan" | grep -q "ok  Nothing found" || fail "clean ClamAV run not shown: $out"
+echo "$out" | grep -q "!   3 scanners on VirusTotal call it malicious" || fail "VirusTotal verdict not shown: $out"
+grep -q "sekrit" "$calls" && fail "VirusTotal key passed on the command line"
+grep -q "x-apikey: sekrit" "$root/curl.in" || fail "VirusTotal key not sent"
+grep "^curl" "$calls" | grep -q "api/v3/files/[0-9a-f]\{64\}$" || fail "lookup not by checksum: $(grep '^curl' "$calls")"
+MACSWEEP_VT_KEY=k VT_BAD=0 "$ms" security --scan | grep -q "ok  none of VirusTotal's scanners flag it" || fail "clean VirusTotal verdict not shown"
+stub curl 'cat >/dev/null; echo "{\"error\": {\"code\": \"NotFoundError\"}}"'; stub clamscan 'exit 2'
+out=$(MACSWEEP_VT_KEY=k "$ms" security --scan)
+echo "$out" | grep -q "not known to VirusTotal" || fail "unknown file not reported: $out"
+echo "$out" | grep -q "?   ClamAV couldn't finish" || fail "failed ClamAV run read as clean: $out"
+stub curl 'cat >/dev/null; echo "{\"error\": {\"code\": \"QuotaExceededError\"}}"'
+MACSWEEP_VT_KEY=k "$ms" security --scan | grep -q "?   VirusTotal didn't answer" || fail "VirusTotal error read as a verdict"
+"$ms" security --bogus 2>/dev/null && fail "security accepted an unknown option"
+rm -f "$root/bin/clamscan" "$root/bin/freshclam" "$root/bin/curl"; stub spctl 'exit 1'
 
 snum() { "$ms" security | awk -v l="$1" 'index($0, l) { print $1 + 0; exit }'; }
 : > "$calls"
