@@ -6,7 +6,7 @@
 set -uf      # no globbing: every path below is literal
 IFS=$'\n'    # split lists on newlines only, so paths may contain spaces
 
-VERSION="0.16.0"
+VERSION="0.16.1"
 CATEGORIES=$'caches\nlogs\ntrash\nxcode\ndevcaches\nappcaches'
 OPTIN=backups   # cleaned only when named: never part of "clean all"
 MENU=0       # 1 when running inside the menu, which is always interactive
@@ -35,8 +35,9 @@ Usage:
   macsweep startup [enable|disable LABEL]  List startup items, or turn one on or off
   macsweep security [--scan]          Check security settings, Apple's malware protection, app
                                       signatures, startup and login items and cron jobs
-      --scan                          Much slower (half an hour or more with ClamAV): also ask Gatekeeper about every app, scan with ClamAV
-                                      if installed (brew install clamav; its definitions are
+      --scan                          Much slower (half an hour or more with ClamAV): also ask
+                                      Gatekeeper about every app, scan with ClamAV if
+                                      installed (brew install clamav; its definitions are
                                       fetched from clamav.net each time), and look up flagged files
                                       on VirusTotal if MACSWEEP_VT_KEY holds your API key. Only
                                       that lookup sends anything: the files' checksums.
@@ -254,7 +255,7 @@ cmd_big() {
 
 plist_get() { plutil -extract "$2" raw -o - "$1" 2>/dev/null; }
 
-# "KB<tab>path" per app, biggest first. Apple's own apps are left out, except Xcode
+# "KB<tab>path" per app, by name whatever its case. Apple's own apps are left out, except Xcode
 # and macOS installers.
 list_apps() {
   local a
@@ -264,7 +265,7 @@ list_apps() {
       com.apple.*) continue ;;
     esac
     printf "%s\t%s\n" "$(size_kb "$a")" "$a"
-  done | sort -rn
+  done | awk -F/ '{ print tolower($NF) "\t" $0 }' | sort | cut -f2-
 }
 
 # Folders in ~/Library and /Library whose items are named after an app's ID.

@@ -162,6 +162,9 @@ stub defaults '[ "$1" = export ] && printf "persistent-apps=2\npersistent-apps.1
 
 out=$(menu "3\n1\nb\nb\nq\n")
 echo "$out" | grep -q "Fake App" || fail "uninstall list missing app: $out"
+# By name whatever the case, not by size: Stuck is the smallest and Evil sits in another folder.
+[ "$(echo "$out" | awk '/^ *[0-9]+\. (Evil|Fake App|Stuck) / { printf "%s,", $2 }')" = "Evil,Fake,Stuck," ] || fail "uninstall list not in name order: $out"
+anum() { menu "3\n1\nb\nb\nq\n" | awk -v n="$1" 'index($0, ". " n " ") { print $1 + 0; exit }'; }   # an app's number in that list
 echo "$out" | grep -q "Thing" && fail "uninstall list shows Apple app"
 "$ms" uninstall Thing --yes 2>/dev/null && fail "uninstalled an Apple app"
 [ -d "$A/Thing.app" ] || fail "Apple app removed"
@@ -173,17 +176,17 @@ echo "$out" | grep -q "nothing removed" || fail "uninstall dry run: $out"
 [ -d "$A/Fake App.app" ] && [ -f "$L/Caches/com.fake.app/data" ] || fail "uninstall dry run removed something"
 grep -q "^sudo\|^tccutil\|^launchctl\|^killall\|^osascript" "$calls" && fail "uninstall dry run ran a command: $(cat "$calls")"
 menu "3\n1\n99\n0\nabc\nb\nb\nq\n" >/dev/null
-menu "3\n1\n1\nn\nb\nb\nq\n" >/dev/null
+menu "3\n1\n$(anum "Fake App")\nn\nb\nb\nq\n" >/dev/null
 [ -d "$A/Fake App.app" ] || fail "uninstalled after declining"
 PS_OUT="1 $A/Fake App.app/Contents/MacOS/Fake" "$ms" uninstall "fake app" --yes | grep -q "is running" || fail "running app not refused"
 [ -d "$A/Fake App.app" ] || fail "removed a running app"
 sleep 60 & pid=$!
-out=$(PS_OUT="$pid $A/Fake App.app/Contents/MacOS/Fake" menu "3\n1\n1\nn\nb\nb\nq\n")
+out=$(PS_OUT="$pid $A/Fake App.app/Contents/MacOS/Fake" menu "3\n1\n$(anum "Fake App")\nn\nb\nb\nq\n")
 echo "$out" | grep -q "Force quit it" || fail "no force quit offer: $out"
 kill -0 "$pid" 2>/dev/null || fail "force quit without a yes"
 [ -d "$A/Fake App.app" ] || fail "removed a running app after declining"
 cp -R "$A/Fake App.app" "$root/fake-copy.app"
-out=$(PS_OUT="$pid $A/Fake App.app/Contents/MacOS/Fake" menu "3\n1\n1\ny\nb\nb\nq\n")
+out=$(PS_OUT="$pid $A/Fake App.app/Contents/MacOS/Fake" menu "3\n1\n$(anum "Fake App")\ny\nb\nb\nq\n")
 { wait "$pid"; } 2>/dev/null && fail "force quit did not kill the app"
 [ ! -e "$A/Fake App.app" ] || fail "not uninstalled after force quit: $out"
 mv "$root/fake-copy.app" "$A/Fake App.app"
@@ -205,7 +208,7 @@ mk "$L/Application Support/Fake App/data"; mk "$L/Caches/com.fake.app/data"; mk 
 mk "$MACSWEEP_ROOT/Library/LaunchDaemons/com.fake.app.plist"
 mk "$MACSWEEP_ROOT/Library/PrivilegedHelperTools/com.fake.app.helper"
 : > "$calls"
-out=$(menu "3\n1\n1\ny\nb\nb\nq\n")
+out=$(menu "3\n1\n$(anum "Fake App")\ny\nb\nb\nq\n")
 [ ! -e "$A/Fake App.app" ] || fail "menu did not uninstall"
 (IFS=$'\n'; for p in $full; do [ ! -e "$L/$p" ] || fail "leftover kept: $p ($out)"; done)
 for p in "Caches/com.fake.app.beta/keep" "Application Support/Other/Fake App/keep" "Logs/DiagnosticReports/Fake App Helper-2026-01-02-030405.ips"; do
@@ -241,7 +244,7 @@ mk "$MACSWEEP_ROOT/Library/LaunchAgents/com.solo.loginscreen.plist"
 mk "$L/Application Support/SoloSDK/x"; mk "$L/Caches/Solo Tool Cache/x"; mk "$L/Caches/Solomon/keep"
 mk "$L/Caches/com.fake.stuck.solotool/keep"          # has the name in it, but is an installed app's
 : > "$calls"
-out=$(menu "3\n1\n1\ny\n1\nb\nb\nq\n")
+out=$(menu "3\n1\n$(anum "Solo Tool")\ny\n1\nb\nb\nq\n")
 [ ! -e "$A/Solo Tool.app" ] || fail "Solo Tool not uninstalled: $out"
 for p in "$L/Caches/com.solo.updater" "$L/Preferences/com.solo.other.plist" "$L/Group Containers/ABCDE12345.com.solo.shared" \
          "$MACSWEEP_ROOT/Library/LaunchAgents/com.solo.loginscreen.plist"; do
