@@ -265,7 +265,7 @@ list_apps() {
       com.apple.*) continue ;;
     esac
     printf "%s\t%s\n" "$(size_kb "$a")" "$a"
-  done | awk -F/ '{ print tolower($NF) "\t" $0 }' | sort | cut -f2-
+  done | awk -F/ '{ k = tolower($NF); sub(/\.app$/, "", k); print k "\t" $0 }' | LC_ALL=C sort | cut -f2-   # Claude before Claude Code
 }
 
 # Folders in ~/Library and /Library whose items are named after an app's ID.

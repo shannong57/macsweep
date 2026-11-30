@@ -164,6 +164,9 @@ out=$(menu "3\n1\nb\nb\nq\n")
 echo "$out" | grep -q "Fake App" || fail "uninstall list missing app: $out"
 # By name whatever the case, not by size: Stuck is the smallest and Evil sits in another folder.
 [ "$(echo "$out" | awk '/^ *[0-9]+\. (Evil|Fake App|Stuck) / { printf "%s,", $2 }')" = "Evil,Fake,Stuck," ] || fail "uninstall list not in name order: $out"
+app "$A" Fake com.fake.short 10
+menu "3\n1\nb\nb\nq\n" | awk '/^ *[0-9]+\. Fake / { printf "%s,", $3 }' | grep -q "^1.2.3,App," || fail "a short name does not come before a longer one that starts with it"
+rm -rf "$A/Fake.app"
 anum() { menu "3\n1\nb\nb\nq\n" | awk -v n="$1" 'index($0, ". " n " ") { print $1 + 0; exit }'; }   # an app's number in that list
 echo "$out" | grep -q "Thing" && fail "uninstall list shows Apple app"
 "$ms" uninstall Thing --yes 2>/dev/null && fail "uninstalled an Apple app"
