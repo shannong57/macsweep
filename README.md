@@ -9,28 +9,31 @@ $ macsweep
 
   macsweep — Mac cleanup            Disk: 182.0G free of 994.0G
 
-  1. Clean up junk          (caches, logs, Trash, Xcode, dev and app caches)
-  2. Large and duplicate files
-  3. Applications           (uninstall, leftovers, updates)
-  4. Startup items
-  5. Maintenance
-  6. Security check
-  7. Browser cleanup        (cookies, site by site)
-  8. Performance check
-  9. Tweaks                 (hidden settings)
+  1. Scan                   (check the whole Mac and recommend what to do)
+  2. Clean up junk          (caches, logs, Trash, Xcode, dev and app caches)
+  3. Large and duplicate files
+  4. Applications           (uninstall, leftovers, updates)
+  5. Startup items
+  6. Maintenance
+  7. Security check
+  8. Browser cleanup        (cookies, site by site)
+  9. Performance check
+ 10. Tweaks                 (hidden settings)
   q  Quit
 
 Choose: 1
 
-  Clean up junk — scanning...
-  1. Caches           7.3G
-  2. Logs            91.3M
-  3. Trash            1.1G
-  4. Xcode            0.0K
-  5. Dev caches      12.8G
-  a  All     b  Back
+  Scanning your Mac. This can take a few minutes...
 
-Clean which? (numbers, a for all, b to go back): 1 2
+  Recommended
+   1. Free 21.3G of junk (caches, logs, Trash, Xcode, dev and app caches)
+   2. Look over 6 files bigger than 1.0G in your home folder
+   3. Remove 4 leftovers of apps that are no longer installed
+   4. Install 3 updates (Homebrew, App Store, macOS)
+   5. Security: 2 things worth a look
+   6. Last restarted 20 days ago. A restart clears memory that builds up over time.
+
+Look at which? (number, r to scan again, b to go back): 1
 ```
 
 Every list works the same way: type a number, confirm, and you return to that menu. `b` goes back and `q` quits from anywhere.
@@ -56,6 +59,7 @@ Or clone the repo and put `macsweep` anywhere on your `PATH`.
 
 ## What's in the menu
 
+- **Scan:** check the whole Mac in one go and get a short list of what's worth doing: junk to clear, very large files, leftovers of removed apps, updates, security findings and performance problems. Pick a number to go to the part of the menu that deals with it. The scan itself changes nothing, and things that need no attention aren't listed.
 - **Clean up junk:** pick which categories to clear.
 - **Large and duplicate files:** list the 20 largest files in a folder, or find files with identical contents and pick which copy to keep. The other copies go to the Trash. Matches are checked byte for byte. `~/Library`, the Trash, cloud-only files, and the insides of apps, photo libraries and other packages are skipped.
 - **Applications:** uninstall an app along with everything it left behind, clean up after apps that are already gone, or see what's outdated across Homebrew, the App Store (needs the free `mas` tool) and macOS. Updates are report only, and apps that update themselves, like Chrome or Zoom, aren't covered.
@@ -74,6 +78,7 @@ Everything in the menu that can run unattended also has a direct command.
 |---|---|
 | `macsweep` | Open the menu. Without a terminal, it runs `scan` instead |
 | `macsweep scan` | Show reclaimable space per category |
+| `macsweep scan --all` | Check the whole Mac and list what's worth doing (report only) |
 | `macsweep clean [CATEGORY...]` | Delete junk, asking first. `--dry-run` previews, `--yes` skips the prompt. App caches show as one line per app; `--verbose` lists every folder |
 | `macsweep big [PATH] [--min MB]` | List the 20 largest files (report only, never deletes) |
 | `macsweep dupes [PATH] [--min MB]` | List files with identical contents (report only, never deletes) |
