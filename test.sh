@@ -76,35 +76,35 @@ mk "$HOME/Library/Caches/a"; mk "$HOME/Library/Logs/b"
 kept() { [ -f "$HOME/Library/Caches/a" ] && [ -f "$HOME/Library/Logs/b" ] || fail "$1"; }
 
 menu "q\n" | grep -q "Clean up junk" || fail "menu not shown"
-menu "q\n" | grep -q "  1. Clean up junk" || fail "menu numbers not 1. 2. 3."
-menu "5.\nb\nq\n" | grep -q "Flush the DNS cache" || fail "choice with a dot not accepted"
+menu "q\n" | grep -q "  2. Clean up junk" || fail "menu numbers not 1. 2. 3."
+menu "6.\nb\nq\n" | grep -q "Flush the DNS cache" || fail "choice with a dot not accepted"
 menu "q\n" | grep -q $'\033' && fail "escape codes in captured output"
-menu "1\n   \nb\nq\n" >/dev/null; kept "blank selection cleaned something"
-menu "1\n9\n0\nx\n1 9\nb\nq\n" >/dev/null; kept "bad selection cleaned something"
-menu "1\n1\nn\nb\nq\n" >/dev/null; kept "declining cleaned something"
-menu "1\n1\n" >/dev/null; kept "end of input cleaned something"
+menu "2\n   \nb\nq\n" >/dev/null; kept "blank selection cleaned something"
+menu "2\n9\n0\nx\n1 9\nb\nq\n" >/dev/null; kept "bad selection cleaned something"
+menu "2\n1\nn\nb\nq\n" >/dev/null; kept "declining cleaned something"
+menu "2\n1\n" >/dev/null; kept "end of input cleaned something"
 menu "x\nq\n" | grep -q "Not a valid choice" || fail "bad main choice not rejected"
 # On a real screen every answer clears it, and the result of the choice stays visible with the next menu.
 if script -qc true /dev/null >/dev/null 2>&1; then   # util-linux script; the macOS one takes other arguments
   tty_menu() { script -qc "printf '$1' | '$ms' menu" /dev/null | tr -d "\r" | awk '{ n = split($0, a, "\033\\[2J"); if (n > 1) { buf = a[n] } else buf = buf "\n" $0 } END { print buf }'; }
   out=$(tty_menu "x\nq\n"); echo "$out" | grep -q "Not a valid choice" || fail "bad main choice wiped by the clear: $out"
-  echo "$out" | grep -q "1. Clean up junk" || fail "next menu missing after the clear: $out"
-  out=$(tty_menu "5\n9\nq\n"); echo "$out" | grep -q "Not a valid choice" || fail "submenu answer did not clear: $out"
+  echo "$out" | grep -q "2. Clean up junk" || fail "next menu missing after the clear: $out"
+  out=$(tty_menu "6\n9\nq\n"); echo "$out" | grep -q "Not a valid choice" || fail "submenu answer did not clear: $out"
   [ "$(echo "$out" | grep -c "Flush the DNS")" = 1 ] || fail "menu not shown exactly once after the clear: $out"
   echo "$out" | grep -q "Clean up junk" && fail "submenu answer left the main menu on screen: $out"
 fi
 
-menu "1\n1\ny\nb\nq\n" >/dev/null
+menu "2\n1\ny\nb\nq\n" >/dev/null
 [ ! -e "$HOME/Library/Caches/a" ] || fail "menu did not clean caches"
 [ -f "$HOME/Library/Logs/b" ] || fail "menu cleaned logs when only caches picked"
-menu "1\na\ny\nq\n" >/dev/null
+menu "2\na\ny\nq\n" >/dev/null
 [ ! -e "$HOME/Library/Logs/b" ] || fail "menu all did not clean logs"
 [ -f "$HOME/Documents/keep.txt" ] || fail "menu deleted Documents"
 
-menu "2\n1\n\n1\n\nq\n" | grep -q "big.bin" || fail "menu large files missed big.bin"
-menu "2\n1\n~\n1\n\nq\n" | grep -q "big.bin" || fail "menu large files did not expand ~"
-menu "2\n1\n/no/such/dir\nq\n" | grep -q "Not a folder" || fail "bad folder not rejected"
-menu "2\n1\n\nabc\nq\n" | grep -q "whole number" || fail "bad size not rejected"
+menu "3\n1\n\n1\n\nq\n" | grep -q "big.bin" || fail "menu large files missed big.bin"
+menu "3\n1\n~\n1\n\nq\n" | grep -q "big.bin" || fail "menu large files did not expand ~"
+menu "3\n1\n/no/such/dir\nq\n" | grep -q "Not a folder" || fail "bad folder not rejected"
+menu "3\n1\n\nabc\nq\n" | grep -q "whole number" || fail "bad size not rejected"
 "$ms" </dev/null | grep -q TOTAL || fail "no terminal should still scan"
 
 # Everything below runs against stubs: no real app, Trash or system setting is touched.
@@ -160,14 +160,14 @@ stub sudo '"$@"'; stub launchctl; stub tccutil; stub killall
 stub pkgutil '[ "$1" = --pkgs ] && printf "com.fake.app.pkg\ncom.fake.app2.pkg\ncom.fake.app.beta.pkg\ncom.solo.driver\n"; exit 0'
 stub defaults '[ "$1" = export ] && printf "persistent-apps=2\npersistent-apps.1.tile-data.bundle-identifier=com.fake.app\n" > "$3"; exit 0'
 
-out=$(menu "3\n1\nb\nb\nq\n")
+out=$(menu "4\n1\nb\nb\nq\n")
 echo "$out" | grep -q "Fake App" || fail "uninstall list missing app: $out"
 # By name whatever the case, not by size: Stuck is the smallest and Evil sits in another folder.
 [ "$(echo "$out" | awk '/^ *[0-9]+\. (Evil|Fake App|Stuck) / { printf "%s,", $2 }')" = "Evil,Fake,Stuck," ] || fail "uninstall list not in name order: $out"
 app "$A" Fake com.fake.short 10
-menu "3\n1\nb\nb\nq\n" | awk '/^ *[0-9]+\. Fake / { printf "%s,", $3 }' | grep -q "^1.2.3,App," || fail "a short name does not come before a longer one that starts with it"
+menu "4\n1\nb\nb\nq\n" | awk '/^ *[0-9]+\. Fake / { printf "%s,", $3 }' | grep -q "^1.2.3,App," || fail "a short name does not come before a longer one that starts with it"
 rm -rf "$A/Fake.app"
-anum() { menu "3\n1\nb\nb\nq\n" | awk -v n="$1" 'index($0, ". " n " ") { print $1 + 0; exit }'; }   # an app's number in that list
+anum() { menu "4\n1\nb\nb\nq\n" | awk -v n="$1" 'index($0, ". " n " ") { print $1 + 0; exit }'; }   # an app's number in that list
 echo "$out" | grep -q "Thing" && fail "uninstall list shows Apple app"
 "$ms" uninstall Thing --yes 2>/dev/null && fail "uninstalled an Apple app"
 [ -d "$A/Thing.app" ] || fail "Apple app removed"
@@ -178,18 +178,18 @@ echo "$out" | grep -q "nothing removed" || fail "uninstall dry run: $out"
 [ "$(echo "$out" | grep -c "Caches/com.fake.app$")" = 1 ] || fail "uninstall dry run lists an item twice: $out"
 [ -d "$A/Fake App.app" ] && [ -f "$L/Caches/com.fake.app/data" ] || fail "uninstall dry run removed something"
 grep -q "^sudo\|^tccutil\|^launchctl\|^killall\|^osascript" "$calls" && fail "uninstall dry run ran a command: $(cat "$calls")"
-menu "3\n1\n99\n0\nabc\nb\nb\nq\n" >/dev/null
-menu "3\n1\n$(anum "Fake App")\nn\nb\nb\nq\n" >/dev/null
+menu "4\n1\n99\n0\nabc\nb\nb\nq\n" >/dev/null
+menu "4\n1\n$(anum "Fake App")\nn\nb\nb\nq\n" >/dev/null
 [ -d "$A/Fake App.app" ] || fail "uninstalled after declining"
 PS_OUT="1 $A/Fake App.app/Contents/MacOS/Fake" "$ms" uninstall "fake app" --yes | grep -q "is running" || fail "running app not refused"
 [ -d "$A/Fake App.app" ] || fail "removed a running app"
 sleep 60 & pid=$!
-out=$(PS_OUT="$pid $A/Fake App.app/Contents/MacOS/Fake" menu "3\n1\n$(anum "Fake App")\nn\nb\nb\nq\n")
+out=$(PS_OUT="$pid $A/Fake App.app/Contents/MacOS/Fake" menu "4\n1\n$(anum "Fake App")\nn\nb\nb\nq\n")
 echo "$out" | grep -q "Force quit it" || fail "no force quit offer: $out"
 kill -0 "$pid" 2>/dev/null || fail "force quit without a yes"
 [ -d "$A/Fake App.app" ] || fail "removed a running app after declining"
 cp -R "$A/Fake App.app" "$root/fake-copy.app"
-out=$(PS_OUT="$pid $A/Fake App.app/Contents/MacOS/Fake" menu "3\n1\n$(anum "Fake App")\ny\nb\nb\nq\n")
+out=$(PS_OUT="$pid $A/Fake App.app/Contents/MacOS/Fake" menu "4\n1\n$(anum "Fake App")\ny\nb\nb\nq\n")
 { wait "$pid"; } 2>/dev/null && fail "force quit did not kill the app"
 [ ! -e "$A/Fake App.app" ] || fail "not uninstalled after force quit: $out"
 mv "$root/fake-copy.app" "$A/Fake App.app"
@@ -211,7 +211,7 @@ mk "$L/Application Support/Fake App/data"; mk "$L/Caches/com.fake.app/data"; mk 
 mk "$MACSWEEP_ROOT/Library/LaunchDaemons/com.fake.app.plist"
 mk "$MACSWEEP_ROOT/Library/PrivilegedHelperTools/com.fake.app.helper"
 : > "$calls"
-out=$(menu "3\n1\n$(anum "Fake App")\ny\nb\nb\nq\n")
+out=$(menu "4\n1\n$(anum "Fake App")\ny\nb\nb\nq\n")
 [ ! -e "$A/Fake App.app" ] || fail "menu did not uninstall"
 (IFS=$'\n'; for p in $full; do [ ! -e "$L/$p" ] || fail "leftover kept: $p ($out)"; done)
 for p in "Caches/com.fake.app.beta/keep" "Application Support/Other/Fake App/keep" "Logs/DiagnosticReports/Fake App Helper-2026-01-02-030405.ips"; do
@@ -247,7 +247,7 @@ mk "$MACSWEEP_ROOT/Library/LaunchAgents/com.solo.loginscreen.plist"
 mk "$L/Application Support/SoloSDK/x"; mk "$L/Caches/Solo Tool Cache/x"; mk "$L/Caches/Solomon/keep"
 mk "$L/Caches/com.fake.stuck.solotool/keep"          # has the name in it, but is an installed app's
 : > "$calls"
-out=$(menu "3\n1\n$(anum "Solo Tool")\ny\n1\nb\nb\nq\n")
+out=$(menu "4\n1\n$(anum "Solo Tool")\ny\n1\nb\nb\nq\n")
 [ ! -e "$A/Solo Tool.app" ] || fail "Solo Tool not uninstalled: $out"
 for p in "$L/Caches/com.solo.updater" "$L/Preferences/com.solo.other.plist" "$L/Group Containers/ABCDE12345.com.solo.shared" \
          "$MACSWEEP_ROOT/Library/LaunchAgents/com.solo.loginscreen.plist"; do
@@ -361,11 +361,11 @@ echo "$out" | grep -q "Full Disk Access" || fail "no permission hint after a fai
 [ ! -e "$A/Half.app" ] && [ ! -e "$L/Caches/com.gone.app" ] || fail "leftovers not moved: $out"
 rm -rf "$L/Caches/com.gone.Jammed"; kept_left "leftovers --yes took a kept file"
 for p in $gone; do mk "$p/x"; done; meta "$L/Group Containers/group.com.gone.shared" com.gone.app
-menu "3\n3\n99\nb\nb\nq\n" >/dev/null; menu "3\n3\n1\nn\nb\nb\nq\n" >/dev/null
+menu "4\n3\n99\nb\nb\nq\n" >/dev/null; menu "4\n3\n1\nn\nb\nb\nq\n" >/dev/null
 for p in $gone; do [ -e "$p" ] || fail "menu moved after declining: $p"; done
-menu "3\n3\n1\ny\nb\nb\nq\n" >/dev/null
+menu "4\n3\n1\ny\nb\nb\nq\n" >/dev/null
 [ ! -e "$A/Gone Vendor" ] && [ -e "$A/Half.app" ] || fail "menu moved the wrong item"
-out=$(menu "3\n3\na\ny\n\nb\nq\n")
+out=$(menu "4\n3\na\ny\n\nb\nq\n")
 for p in $gone; do [ ! -e "$p" ] || fail "menu left $p"; done
 echo "$out" | grep -q "No leftovers of removed apps found" || fail "list not refreshed: $out"
 kept_left "menu took a kept file"
@@ -460,7 +460,7 @@ printf '#!/bin/sh\nexit 2\n' > "$root/bin/mdfind"
 
 stub brew '[ "$1" = outdated ] && echo "git (2.1) < 2.2"'
 stub softwareupdate 'printf "Software Update found:\n* Label: macOS 99.1\n\tTitle: macOS\n"'
-out=$(menu "3\n2\n\nb\nq\n")
+out=$(menu "4\n2\n\nb\nq\n")
 echo "$out" | grep -q "git (2.1)" || fail "brew update missing: $out"
 echo "$out" | grep -q "macOS 99.1" || fail "macOS update missing: $out"
 echo "$out" | grep -q "mas" || fail "no hint for missing mas: $out"
@@ -482,7 +482,7 @@ agent "$UA" 'com.fake.x;rm' "$good"
 rm "$MACSWEEP_ROOT/Library/LaunchDaemons/com.fake.app2.plist"
 agent "$MACSWEEP_ROOT/Library/LaunchDaemons" com.fake.daemon "$good"
 
-out=$(menu "4\nb\nq\n")
+out=$(menu "5\nb\nq\n")
 echo "$out" | grep "com.fake.agent" | grep -q "Fake Inc." || fail "signer not shown: $out"
 echo "$out" | grep "com.fake.off" | grep -q "off" || fail "disabled state not shown: $out"
 echo "$out" | grep "com.fake.unsigned" | grep -q "! not signed" || fail "unsigned not flagged: $out"
@@ -491,21 +491,21 @@ echo "$out" | grep -q "Login Items" || fail "login items pointer missing: $out"
 
 num() { "$ms" startup | awk -v l="$1" 'index($0, l) { print $1 + 0; exit }'; }
 : > "$calls"
-menu "4\n$(num com.fake.agent)\nn\nb\nq\n" >/dev/null
+menu "5\n$(num com.fake.agent)\nn\nb\nq\n" >/dev/null
 grep -q "launchctl disable" "$calls" && fail "changed an item after declining"
-menu "4\n99\nabc\nb\nq\n" >/dev/null
+menu "5\n99\nabc\nb\nq\n" >/dev/null
 grep -q "launchctl disable" "$calls" && fail "bad choice changed an item"
-menu "4\n$(num com.fake.agent)\ny\nb\nq\n" >/dev/null
+menu "5\n$(num com.fake.agent)\ny\nb\nq\n" >/dev/null
 grep -q "launchctl disable gui/$(id -u)/com.fake.agent" "$calls" || fail "item not disabled"
 grep -q "launchctl bootout gui/$(id -u)/com.fake.agent" "$calls" || fail "item not stopped"
-menu "4\n$(num com.fake.off)\ny\nb\nq\n" >/dev/null
+menu "5\n$(num com.fake.off)\ny\nb\nq\n" >/dev/null
 grep -q "launchctl enable gui/$(id -u)/com.fake.off" "$calls" || fail "item not enabled"
 
 : > "$calls"
-out=$(menu "4\n$(num com.fake.daemon)\nb\nq\n")
+out=$(menu "5\n$(num com.fake.daemon)\nb\nq\n")
 echo "$out" | grep -q "sudo launchctl disable system/com.fake.daemon" || fail "daemon command not shown: $out"
 grep -q "launchctl disable" "$calls" && fail "changed a system item"
-out=$(menu "4\n$(num 'com.fake.x;rm')\nb\nq\n")
+out=$(menu "5\n$(num 'com.fake.x;rm')\nb\nq\n")
 echo "$out" | grep -q "unusual" || fail "odd label not refused: $out"
 grep -q "launchctl disable" "$calls" && fail "acted on an odd label"
 "$ms" startup disable com.fake.nope 2>/dev/null && fail "accepted unknown item"
@@ -521,28 +521,28 @@ ls="$MACSWEEP_ROOT/System/Library/Frameworks/CoreServices.framework/Frameworks/L
 mkdir -p "$ls"; printf '#!/usr/bin/env bash\necho "lsregister $*" >> "$calls"\n' > "$ls/lsregister"; chmod +x "$ls/lsregister"
 
 : > "$calls"
-menu "5\n1\nn\n2\nn\n4\nn\n5\nn\n9\nb\nq\n" >/dev/null
+menu "6\n1\nn\n2\nn\n4\nn\n5\nn\n9\nb\nq\n" >/dev/null
 [ ! -s "$calls" ] || fail "maintenance ran after declining: $(cat "$calls")"
-menu "5\n1\ny\nb\nq\n" >/dev/null
+menu "6\n1\ny\nb\nq\n" >/dev/null
 grep -q "sudo dscacheutil -flushcache" "$calls" || fail "DNS not flushed"
 grep -q "sudo killall -HUP mDNSResponder" "$calls" || fail "mDNSResponder not restarted"
-menu "5\n2\ny\nb\nq\n" >/dev/null
+menu "6\n2\ny\nb\nq\n" >/dev/null
 grep -q "sudo mdutil -E /" "$calls" || fail "Spotlight not rebuilt"
-menu "5\n4\ny\nb\nq\n" >/dev/null
+menu "6\n4\ny\nb\nq\n" >/dev/null
 grep -q "lsregister -r -f -apps local,system,user" "$calls" || fail "Open With not rebuilt"
-menu "5\n5\ny\nb\nq\n" >/dev/null
+menu "6\n5\ny\nb\nq\n" >/dev/null
 grep -q "diskutil verifyVolume /" "$calls" || fail "disk not checked"
 
-menu "5\n3\nb\nq\n" | grep -q "No local snapshots" || fail "empty snapshot list not reported"
+menu "6\n3\nb\nq\n" | grep -q "No local snapshots" || fail "empty snapshot list not reported"
 export SNAPS=$'2026-11-01-055050\n2026-11-01-070958'
 : > "$calls"
-menu "5\n3\nn\nb\nq\n" | grep -q "2 local snapshots" || fail "snapshot count not shown"
+menu "6\n3\nn\nb\nq\n" | grep -q "2 local snapshots" || fail "snapshot count not shown"
 grep -q deletelocalsnapshots "$calls" && fail "removed snapshots after declining"
-menu "5\n3\ny\nb\nq\n" >/dev/null
+menu "6\n3\ny\nb\nq\n" >/dev/null
 [ "$(grep -c "sudo tmutil deletelocalsnapshots" "$calls")" = 2 ] || fail "snapshots not removed"
 unset SNAPS
 stub sudo 'exit 1'
-menu "5\n1\ny\nb\nq\n" | grep -q "didn't work" || fail "failed task reported as done"
+menu "6\n1\ny\nb\nq\n" | grep -q "didn't work" || fail "failed task reported as done"
 
 # Security check
 stub spctl 'echo "assessments disabled"'
@@ -675,17 +675,17 @@ rm -f "$root/bin/clamscan" "$root/bin/freshclam" "$root/bin/curl"; stub spctl 'e
 
 snum() { "$ms" security | awk -v l="$1" 'index($0, l) { print $1 + 0; exit }'; }
 : > "$calls"
-menu "6\n99\n0\nabc\nb\nq\n" >/dev/null
+menu "7\n99\n0\nabc\nb\nq\n" >/dev/null
 [ -f "$UA/com.fake.unsigned.plist" ] || fail "bad choice removed an item"
-menu "6\n$(snum com.fake.unsigned)\nn\nb\nq\n" >/dev/null
+menu "7\n$(snum com.fake.unsigned)\nn\nb\nq\n" >/dev/null
 [ -f "$UA/com.fake.unsigned.plist" ] || fail "removed an item after declining"
 grep -q "launchctl disable" "$calls" && fail "changed an item after declining"
-out=$(menu "6\n$(snum com.fake.real)\ny\nb\nq\n")
+out=$(menu "7\n$(snum com.fake.real)\ny\nb\nq\n")
 [ ! -e "$UA/com.fake.real.plist" ] || fail "item not moved to Trash: $out"
 grep -q "launchctl disable gui/$(id -u)/com.fake.real" "$calls" || fail "item not turned off"
 [ -f "$nosig" ] || fail "removed the program itself"
 echo "$out" | grep -q "still at $nosig" || fail "program location not shown: $out"
-out=$(menu "6\n$(snum com.fake.baddaemon)\nb\nq\n")
+out=$(menu "7\n$(snum com.fake.baddaemon)\nb\nq\n")
 [ -f "$MACSWEEP_ROOT/Library/LaunchDaemons/com.fake.baddaemon.plist" ] || fail "touched a system-wide item"
 echo "$out" | grep -q "sudo rm" || fail "no sudo command for system-wide item: $out"
 
@@ -701,50 +701,50 @@ mkdir -p "$AS/Microsoft Edge/Default"; sqlite3 "$AS/Microsoft Edge/Default/Cooki
 FF="$AS/Firefox/Profiles/abc.default-release"; mkdir -p "$FF"
 sqlite3 "$FF/cookies.sqlite" "CREATE TABLE moz_cookies(host TEXT, name TEXT); INSERT INTO moz_cookies VALUES ('.news.com','a'),('.shop.com','b');"
 ck() { sqlite3 "$CH/Default/Cookies" "SELECT count(*) FROM cookies"; }
-pnum() { menu "7\nb\nq\n" | awk -v l="$1" 'index($0, l) { print $1 + 0; exit }'; }
-snum() { menu "7\n$(pnum Work)\nb\nb\nq\n" | awk -v l=". $1 " 'index($0, l) { print $1 + 0; exit }'; }
+pnum() { menu "8\nb\nq\n" | awk -v l="$1" 'index($0, l) { print $1 + 0; exit }'; }
+snum() { menu "8\n$(pnum Work)\nb\nb\nq\n" | awk -v l=". $1 " 'index($0, l) { print $1 + 0; exit }'; }
 
-out=$(menu "7\nb\nq\n")
+out=$(menu "8\nb\nq\n")
 echo "$out" | grep "Chrome" | grep "Work" | grep -q " 6 cookies" || fail "Chrome profile not listed: $out"
 echo "$out" | grep "Firefox" | grep -q "default-release" || fail "Firefox profile not listed: $out"
 echo "$out" | grep -q "Manage Website Data" || fail "no Safari pointer: $out"
-out=$(menu "7\n$(pnum Work)\nb\nb\nq\n")
+out=$(menu "8\n$(pnum Work)\nb\nb\nq\n")
 echo "$out" | grep "google.com" | grep -v evil | grep -q " 2 " || fail "subdomains not grouped: $out"
 echo "$out" | grep -q "bank.co.uk" || fail "country domain grouped wrongly: $out"
 
-out=$(PS_OUT="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" menu "7\n$(pnum Work)\nb\nb\nq\n")
+out=$(PS_OUT="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" menu "8\n$(pnum Work)\nb\nb\nq\n")
 echo "$out" | grep -q "Force quit Google Chrome" || fail "no force quit offer for browser: $out"
 echo "$out" | grep -q "cookies by site" && fail "changed cookies while browser open: $out"
-menu "7\n$(pnum Edge)\nb\nq\n" | grep -q "doesn't recognise" || fail "unknown format not refused"
+menu "8\n$(pnum Edge)\nb\nq\n" | grep -q "doesn't recognise" || fail "unknown format not refused"
 [ "$(sqlite3 "$AS/Microsoft Edge/Default/Cookies" "SELECT count(*) FROM other")" = 1 ] || fail "touched unknown format"
 
-menu "7\n$(pnum Work)\n99\nx\nk 99\nb\nb\nq\n" >/dev/null
+menu "8\n$(pnum Work)\n99\nx\nk 99\nb\nb\nq\n" >/dev/null
 [ "$(ck)" = 6 ] || fail "bad choice removed cookies"
-menu "7\n$(pnum Work)\n$(snum tracker.com)\nn\nb\nb\nq\n" >/dev/null
+menu "8\n$(pnum Work)\n$(snum tracker.com)\nn\nb\nb\nq\n" >/dev/null
 [ "$(ck)" = 6 ] || fail "removed cookies after declining"
-out=$(menu "7\n$(pnum Work)\n$(snum tracker.com)\ny\nb\nb\nq\n" 2>&1)
+out=$(menu "8\n$(pnum Work)\n$(snum tracker.com)\ny\nb\nb\nq\n" 2>&1)
 echo "$out" | grep -q "\\$ sqlite3 .*DELETE FROM cookies" || fail "cookie command not shown: $out"
 echo "$out" | grep -q "signed out" || fail "no sign-out warning: $out"
 echo "$out" | grep -q "Remove 1 cookie from 1 site:" || fail "wrong plural: $out"
 [ "$(ck)" = 5 ] || fail "selected site not removed: $(ck)"
 
-menu "7\n$(pnum Work)\nk $(snum google.com)\nb\nb\nq\n" >/dev/null
+menu "8\n$(pnum Work)\nk $(snum google.com)\nb\nb\nq\n" >/dev/null
 grep -qx "google.com" "$AS/macsweep/keep-sites" || fail "keep list not saved"
 echo "nosuch.example" >> "$AS/macsweep/keep-sites"   # two lines: macOS awk once choked on this
 # Two sites at once: macOS awk rejects a list with a newline passed by -v, which emptied the keep list.
-menu "7\n$(pnum Work)\nk $(snum bank.co.uk) $(snum evilgoogle.com)\nb\nb\nq\n" >/dev/null
-menu "7\n$(pnum Work)\nu $(snum bank.co.uk) $(snum evilgoogle.com)\nb\nb\nq\n" >/dev/null
+menu "8\n$(pnum Work)\nk $(snum bank.co.uk) $(snum evilgoogle.com)\nb\nb\nq\n" >/dev/null
+menu "8\n$(pnum Work)\nu $(snum bank.co.uk) $(snum evilgoogle.com)\nb\nb\nq\n" >/dev/null
 grep -qx "google.com" "$AS/macsweep/keep-sites" || fail "un-keeping two sites emptied the keep list"
 grep -q "bank\|evil" "$AS/macsweep/keep-sites" && fail "two sites not removed from keep list"
-out=$(menu "7\n$(pnum Work)\na\ny\nb\nb\nq\n" 2>&1)
+out=$(menu "8\n$(pnum Work)\na\ny\nb\nb\nq\n" 2>&1)
 echo "$out" | grep -q "awk:\|Remove 0 cookies" && fail "cookie count wrong for several sites: $out"
 [ "$(sqlite3 "$CH/Default/Cookies" "SELECT count(*) FROM cookies WHERE host_key LIKE '%google.com' AND host_key NOT LIKE '%evil%'")" = 2 ] || fail "kept site removed"
 [ "$(sqlite3 "$CH/Default/Cookies" "SELECT count(*) FROM cookies WHERE host_key LIKE '%evil%' OR host_key LIKE '%bank%'")" = 0 ] || fail "all-except-kept missed sites"
 [ "$(sqlite3 "$CH/Default/Cookies" "SELECT count(*) FROM cookies WHERE host_key = 'x''y.com'")" = 1 ] || fail "odd host name reached SQL"
-menu "7\n$(pnum Work)\nu $(snum google.com)\nb\nb\nq\n" >/dev/null
+menu "8\n$(pnum Work)\nu $(snum google.com)\nb\nb\nq\n" >/dev/null
 grep -qx "google.com" "$AS/macsweep/keep-sites" && fail "site not removed from keep list"
 
-menu "7\n$(pnum default-release)\n1\ny\nb\nb\nq\n" >/dev/null
+menu "8\n$(pnum default-release)\n1\ny\nb\nb\nq\n" >/dev/null
 [ "$(sqlite3 "$FF/cookies.sqlite" "SELECT count(*) FROM moz_cookies")" = 1 ] || fail "Firefox cookie not removed"
 
 # Junk categories and cleanup tasks
@@ -754,7 +754,7 @@ B="$HOME/Library/Application Support/MobileSync/Backup"; mk "$B/abc/Info.plist"
 "$ms" clean --yes >/dev/null
 [ -f "$B/abc/Info.plist" ] || fail "clean all deleted iPhone backups"
 [ ! -e "$HOME/Library/Developer/Xcode/iOS DeviceSupport/17.0" ] || fail "device support not cleared"
-menu "1\na\ny\nb\nq\n" >/dev/null
+menu "2\na\ny\nb\nq\n" >/dev/null
 [ -f "$B/abc/Info.plist" ] || fail "menu all deleted iPhone backups"
 out=$("$ms" clean backups --yes); echo "$out" | grep -q "only copy" || fail "no backup warning"
 echo "$out" | grep -q "\$ find .*MobileSync" || fail "clean didn't show its command"
@@ -770,9 +770,9 @@ stub xcode-select 'echo "$MACSWEEP_ROOT/XcodeDev"'; mk "$MACSWEEP_ROOT/XcodeDev/
 stub xcrun ''
 stub docker ''
 : > "$calls"
-menu "5\n6\nn\n7\nn\n8\nn\nb\nq\n" | grep -q "free approximately 9MB" || fail "Homebrew estimate not shown"
+menu "6\n6\nn\n7\nn\n8\nn\nb\nq\n" | grep -q "free approximately 9MB" || fail "Homebrew estimate not shown"
 grep -qE "brew cleanup$|simctl delete|docker system" "$calls" && fail "cleanup ran after declining"
-menu "5\n6\ny\n7\ny\n8\ny\nb\nq\n" >/dev/null
+menu "6\n6\ny\n7\ny\n8\ny\nb\nq\n" >/dev/null
 grep -qx "brew cleanup" "$calls" || fail "brew cleanup not run"
 grep -q "xcrun simctl delete unavailable" "$calls" || fail "simulators not cleaned"
 grep -q "docker system prune -f" "$calls" || fail "docker not cleaned"
@@ -790,7 +790,7 @@ mk "$SIM/ABC/data"; app "$A" Xcode-beta com.apple.dt.Xcode 10
 "$ms" clean xcode --yes >/dev/null; [ -f "$SIM/ABC/data" ] || fail "simulators cleared though an Xcode is installed"
 rm -rf "$A/Xcode-beta.app" "$SIM"
 : > "$calls"
-menu "5\n7\nb\nq\n" | grep -q "Xcode isn't installed" || fail "missing Xcode not reported"
+menu "6\n7\nb\nq\n" | grep -q "Xcode isn't installed" || fail "missing Xcode not reported"
 grep -q xcrun "$calls" && fail "ran xcrun without Xcode"
 
 # Performance check
@@ -816,7 +816,7 @@ stub sysctl 'exit 1'; stub pmset 'exit 1'
 out=$("$ms" performance)
 echo "$out" | grep -q "?   Couldn't read memory pressure" || fail "unreadable pressure shown as fine: $out"
 echo "$out" | grep -q "?   Couldn't read the temperature" || fail "unreadable heat shown as fine: $out"
-menu "8\n\nq\n" | grep -q "Using the most memory" || fail "menu performance missing"
+menu "9\n\nq\n" | grep -q "Using the most memory" || fail "menu performance missing"
 unset PS_OUT
 
 # Tweaks
@@ -829,29 +829,29 @@ stub defaults 'case "$1" in
 esac'
 stub killall ''
 stub sysctl '[ "$1" = -n ] && echo "${THROTTLE:-1}"; exit 0'
-tnum() { menu "9\nb\nq\n" | awk -v l="$1" 'index($0, l) { print $1 + 0; exit }'; }
+tnum() { menu "10\nb\nq\n" | awk -v l="$1" 'index($0, l) { print $1 + 0; exit }'; }
 echo "com.apple.finder ShowPathbar=true" >> "$store"
-out=$(menu "9\nb\nq\n")
+out=$(menu "10\nb\nq\n")
 echo "$out" | grep "path bar" | grep -q " on " || fail "existing setting not shown as on: $out"
 echo "$out" | grep "hidden files" | grep -q " off " || fail "unset tweak not shown as off: $out"
 echo "$out" | grep -q "Gatekeeper" || fail "security note missing"
 : > "$calls"
-menu "9\n$(tnum "hidden files")\nn\nb\nq\n" >/dev/null
+menu "10\n$(tnum "hidden files")\nn\nb\nq\n" >/dev/null
 grep -q "defaults write" "$calls" && fail "changed a setting after declining"
-out=$(menu "9\n$(tnum "hidden files")\ny\nb\nq\n")
+out=$(menu "10\n$(tnum "hidden files")\ny\nb\nq\n")
 grep -q "defaults write com.apple.finder AppleShowAllFiles -bool true" "$calls" || fail "tweak not written"
 echo "$out" | grep -q "  \\$ defaults write com.apple.finder AppleShowAllFiles -bool true" || fail "tweak command not shown: $out"
 grep -q "killall Finder" "$calls" || fail "Finder not restarted"
-menu "9\n$(tnum "Dock appears")\ny\nb\nq\n" >/dev/null
+menu "10\n$(tnum "Dock appears")\ny\nb\nq\n" >/dev/null
 grep -q "defaults write com.apple.dock autohide-delay -float 0" "$calls" || fail "float tweak not written"
-menu "9\n$(tnum "Dock appears")\nb\nq\n" | grep "Dock appears" | grep -q " on " || fail "float tweak not read back as on"
-menu "9\n$(tnum "hidden files")\ny\nb\nq\n" >/dev/null
+menu "10\n$(tnum "Dock appears")\nb\nq\n" | grep "Dock appears" | grep -q " on " || fail "float tweak not read back as on"
+menu "10\n$(tnum "hidden files")\ny\nb\nq\n" >/dev/null
 grep -q "defaults delete com.apple.finder AppleShowAllFiles" "$calls" || fail "default not restored"
 grep -qF "AppleShowAllFiles=" "$store" && fail "tweak still set after restoring"
-menu "9\n99\nx\n0\nb\nq\n" | grep -q "Not a valid choice" || fail "bad tweak choice not rejected"
-menu "9\n$(tnum "Time Machine")\ny\nb\nq\n" >/dev/null
+menu "10\n99\nx\n0\nb\nq\n" | grep -q "Not a valid choice" || fail "bad tweak choice not rejected"
+menu "10\n$(tnum "Time Machine")\ny\nb\nq\n" >/dev/null
 grep -q "sudo sysctl debug.lowpri_throttle_enabled=0" "$calls" || fail "Time Machine not sped up"
-THROTTLE=0 menu "9\n$(tnum "Time Machine")\ny\nb\nq\n" >/dev/null
+THROTTLE=0 menu "10\n$(tnum "Time Machine")\ny\nb\nq\n" >/dev/null
 grep -q "sudo sysctl debug.lowpri_throttle_enabled=1" "$calls" || fail "Time Machine not put back"
 
 # Duplicate files and battery
@@ -870,9 +870,9 @@ echo "$out" | grep -q "photoslibrary" && fail "looked inside a library: $out"
 stub cksum 'echo "1 0"'   # every file "collides", so only the byte check can tell them apart
 "$ms" dupes "$D" --min 1 | grep -q "different" && fail "trusted a checksum match without comparing bytes"
 rm "$root/bin/cksum"
-menu "2\n2\n$D\n1\n1\n1\nn\nb\nb\nq\n" >/dev/null
+menu "3\n2\n$D\n1\n1\n1\nn\nb\nb\nq\n" >/dev/null
 [ -f "$D/b copy.bin" ] || fail "removed a copy after declining"
-out=$(menu "2\n2\n$D\n1\n1\n2\ny\nb\nb\nq\n")
+out=$(menu "3\n2\n$D\n1\n1\n2\ny\nb\nb\nq\n")
 [ ! -e "$D/a.bin" ] && [ -f "$D/b copy.bin" ] || fail "kept the wrong copy: $out"
 [ -f "$D/hardlink.bin" ] || fail "removed the hard link"
 echo "$out" | grep -q "Moved 1 to the Trash" || fail "no result: $out"
@@ -907,10 +907,43 @@ echo "$out" | grep -q "its maker has no app installed" || fail "no reason shown:
 "$ms" leftovers NEWGONE.thing --yes >/dev/null
 [ ! -e "$L/Caches/com.newgone.thing" ] || fail "named recent leftover not removed"
 [ -e "$L/Caches/com.newgone.other" ] || fail "name filter removed an item it did not match"
-menu "3\n3\na\ny\nb\nb\nq\n" >/dev/null
+menu "4\n3\na\ny\nb\nb\nq\n" >/dev/null
 [ -e "$L/Caches/com.newgone.other" ] || fail "menu's all removed a recently changed item"
 n=$("$ms" leftovers </dev/null 2>&1 | sed -n 's/^ *\([0-9]*\)\..*com\.newgone\.other$/\1/p')
-menu "3\n3\n$n\ny\nb\nb\nq\n" >/dev/null; [ ! -e "$L/Caches/com.newgone.other" ] || fail "menu could not remove a picked recent item"
+menu "4\n3\n$n\ny\nb\nb\nq\n" >/dev/null; [ ! -e "$L/Caches/com.newgone.other" ] || fail "menu could not remove a picked recent item"
 "$ms" leftovers --bogus 2>/dev/null && fail "leftovers accepted an unknown option"
+
+# Scan: one list of what the other checks found, each entry leading to the place that deals with it.
+mk "$L/Caches/com.scangone.thing/x" 120000000
+stub sysctl '[ "$2" = kern.boottime ] && echo "{ sec = $(( $(date +%s) - 20 * 86400 )), usec = 0 }"'
+stub brew '[ "$1" = outdated ] && echo "git (2.1) < 2.2"'
+export MACSWEEP_BIG_MB=2
+: > "$calls"
+out=$("$ms" scan --all 2>/dev/null)
+echo "$out" | grep -q "Free 1[0-9][0-9]\..M of junk" || fail "scan misses the junk: $out"
+echo "$out" | grep -q "files bigger than 2.0M" || fail "scan misses large files: $out"
+echo "$out" | grep -q "Remove [0-9]* leftovers* of apps" || fail "scan misses the leftover: $out"
+echo "$out" | grep -q "Install 2 updates" || fail "scan miscounts updates: $out"
+echo "$out" | grep -q "Security: [0-9]* things worth a look" || fail "scan misses security findings: $out"
+echo "$out" | grep -q "Last restarted 20 days ago" || fail "scan misses performance findings: $out"
+echo "$out" | grep -q "ok  \|?  " && fail "scan lists things that need nothing done: $out"
+[ -f "$L/Caches/com.scangone.thing/x" ] || fail "scan removed something"
+grep -qE "brew upgrade|launchctl disable|defaults write" "$calls" && fail "scan changed something"
+"$ms" scan --bogus 2>/dev/null && fail "scan accepted an unknown option"
+rnum() { echo "$out" | awk -v l="$1" 'index($0, l) { print $1 + 0; exit }'; }
+out=$(menu "1\n99\n0\nx\nb\nq\n" 2>/dev/null)
+echo "$out" | grep -q "  1. Scan" || fail "Scan is not the first choice: $out"
+echo "$out" | grep -q "Not a valid choice" || fail "bad scan choice not rejected: $out"
+[ "$(echo "$out" | grep -c "Recommended")" = 4 ] || fail "a bad choice should show the same list again without rescanning: $out"
+[ "$(menu "1\nr\nb\nq\n" 2>&1 | grep -c "Scanning your Mac")" = 2 ] || fail "r did not scan again"
+menu "1\n$(rnum "bigger than")\n\nb\nq\n" 2>/dev/null | grep -q "big.bin" || fail "scan's large files entry does not list them"
+menu "1\n$(rnum "Install ")\n\nb\nq\n" 2>/dev/null | grep -q "git (2.1)" || fail "scan's updates entry does not list them"
+menu "1\n$(rnum "Security: ")\nb\nb\nq\n" 2>/dev/null | grep -q "Firewall is off" || fail "scan's security entry does not open the check"
+menu "1\n$(rnum "Last restarted")\n\nb\nq\n" 2>/dev/null | grep -q "Using the most memory" || fail "scan's performance entry does not open the check"
+n=$("$ms" leftovers </dev/null 2>&1 | sed -n 's/^ *\([0-9]*\)\..*com\.scangone\.thing$/\1/p')
+menu "1\n$(rnum "Remove ")\n$n\nn\nb\nb\nq\n" 2>/dev/null >/dev/null; [ -e "$L/Caches/com.scangone.thing" ] || fail "scan removed a leftover after declining"
+menu "1\n$(rnum "Remove ")\n$n\ny\nb\nb\nq\n" 2>/dev/null >/dev/null; [ ! -e "$L/Caches/com.scangone.thing" ] || fail "scan's leftovers entry could not remove one"
+mk "$L/Caches/junk/x" 120000000
+menu "1\n$(rnum "of junk")\n1\ny\nb\nb\nq\n" 2>/dev/null >/dev/null; [ ! -e "$L/Caches/junk" ] || fail "scan's junk entry could not clean"
 
 echo "all tests passed"

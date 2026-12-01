@@ -6,7 +6,7 @@
 set -uf      # no globbing: every path below is literal
 IFS=$'\n'    # split lists on newlines only, so paths may contain spaces
 
-VERSION="0.16.1"
+VERSION="0.17.0"
 CATEGORIES=$'caches\nlogs\ntrash\nxcode\ndevcaches\nappcaches'
 OPTIN=backups   # cleaned only when named: never part of "clean all"
 MENU=0       # 1 when running inside the menu, which is always interactive
@@ -19,6 +19,9 @@ macsweep $VERSION — free up disk space on macOS
 Usage:
   macsweep                            Open the menu
   macsweep scan                       Show reclaimable space per category
+      --all                           Check the whole Mac and list what's worth doing: junk, large
+                                      files, leftovers, updates, security and performance.
+                                      Changes nothing. Can take a few minutes.
   macsweep clean [CATEGORY...]        Delete junk (all categories if none given)
       -n, --dry-run                   Show what would be deleted, delete nothing
       -y, --yes                       Don't ask for confirmation
@@ -152,6 +155,7 @@ category_kb() {
 
 cmd_scan() {
   local cat kb grand=0 any_blocked=0
+  case "${1:-}" in --all) print_recs "$(recommendations)"; return ;; "") ;; *) die "unknown option: $1" ;; esac
   for cat in $CATEGORIES; do
     kb=$(category_kb "$cat")
     grand=$((grand + kb))
@@ -1878,34 +1882,95 @@ EOF
   done
 }
 
+# What a scan of the whole Mac found worth doing, as "where<tab>what" lines. It runs the other
+# checks and changes nothing. Progress goes to stderr: together they can take a few minutes.
+BIG_MB="${MACSWEEP_BIG_MB:-1024}"   # a file this big is worth a look; the tests lower it
+recommendations() {
+  local kb=0 n
+  echo "  Junk..." >&2
+  for n in $CATEGORIES; do kb=$((kb + $(category_kb "$n"))); done
+  [ "$kb" -lt 102400 ] || printf "clean\tFree %s of junk (caches, logs, Trash, Xcode, dev and app caches)\n" "$(echo "$kb" | human)"
+  echo "  Large files..." >&2
+  n=$(cmd_big --min "$BIG_MB" | grep -c .)
+  [ "$n" -lt 20 ] || n="20 or more"
+  [ "$n" = 0 ] || printf "big\tLook over %s bigger than %s in your home folder\n" "$(plural "$n" file)" "$(echo $((BIG_MB * 1024)) | human)"
+  echo "  Leftovers of removed apps..." >&2
+  n=$(leftovers_why | grep -c .)
+  [ "$n" = 0 ] || printf "leftovers\tRemove %s of apps that are no longer installed\n" "$(plural "$n" leftover)"
+  echo "  Updates..." >&2
+  # Every indented line of the report that isn't one of its own remarks is an outdated item.
+  n=$(cmd_updates | grep '^  ' | grep -cv -e '^  Up to date\.' -e '^  Not installed\.' -e '^  Skipped: ' -e '^  Update ')
+  [ "$n" = 0 ] || printf "updates\tInstall %s (Homebrew, App Store, macOS)\n" "$(plural "$n" update)"
+  echo "  Security..." >&2
+  n=$(print_security "$(flagged_startup)" "$(flagged_apps)" | grep -v '! means' | grep -c -e '^ *[0-9. ]*!' -e '! no developer on record$')
+  [ "$n" = 0 ] || printf "security\tSecurity: %s worth a look\n" "$(plural "$n" thing)"
+  echo "  Performance..." >&2
+  cmd_performance | awk 'sub(/^  !   /, "performance\t")'
+}
+
+print_recs() {  # print_recs LINES-FROM-recommendations
+  [ -n "$1" ] || { echo "  Nothing to recommend right now."; return; }
+  echo "  Recommended"
+  echo "$1" | cut -f2- | awk '{ printf "  %2d. %s\n", NR, $0 }'
+}
+
+# The list is as of the last scan: something dealt with stays on it until "r".
+menu_scan() {
+  local recs="" scan=1
+  while :; do
+    if [ "$scan" = 1 ]; then echo; echo "  Scanning your Mac. This can take a few minutes..."; recs=$(recommendations); scan=0; fi
+    echo
+    print_recs "$recs"
+    echo
+    [ -n "$recs" ] || { ask "Press Enter to go back: "; return; }
+    ask "Look at which? (number, r to scan again, b to go back): "
+    case "$reply" in
+      b|B|"") return ;;
+      r|R) scan=1; continue ;;
+      *[!0-9]*) echo "  Not a valid choice."; continue ;;
+    esac
+    case "$(echo "$recs" | sed -n "${reply}p" 2>/dev/null | cut -f1)" in
+      clean) menu_clean ;;
+      big) cmd_big --min "$BIG_MB"; echo; ask "Press Enter to go back: " ;;
+      leftovers) menu_leftovers ;;
+      updates) echo "  Checking, this can take a minute..."; cmd_updates; echo; ask "Press Enter to go back: " ;;
+      security) menu_security ;;
+      performance) cmd_performance; echo; ask "Press Enter to go back: " ;;
+      *) echo "  Not a valid choice." ;;
+    esac
+  done
+}
+
 menu_main() {
   local disk
   cls
   while :; do
     disk=$(df -Pk "$HOME" | awk 'NR == 2 { print $4; print $2 }' | human | paste -sd " " - | sed "s/ / free of /")
     printf "  macsweep — Mac cleanup            Disk: %s\n\n" "$disk"
-    echo "  1. Clean up junk          (caches, logs, Trash, Xcode, dev and app caches)"
-    echo "  2. Large and duplicate files"
-    echo "  3. Applications           (uninstall, leftovers, updates)"
-    echo "  4. Startup items"
-    echo "  5. Maintenance"
-    echo "  6. Security check"
-    echo "  7. Browser cleanup        (cookies, site by site)"
-    echo "  8. Performance check"
-    echo "  9. Tweaks                 (hidden settings)"
+    echo "  1. Scan                   (check the whole Mac and recommend what to do)"
+    echo "  2. Clean up junk          (caches, logs, Trash, Xcode, dev and app caches)"
+    echo "  3. Large and duplicate files"
+    echo "  4. Applications           (uninstall, leftovers, updates)"
+    echo "  5. Startup items"
+    echo "  6. Maintenance"
+    echo "  7. Security check"
+    echo "  8. Browser cleanup        (cookies, site by site)"
+    echo "  9. Performance check"
+    echo " 10. Tweaks                 (hidden settings)"
     echo "  q  Quit"
     echo
     ask "Choose: "
     case "$reply" in
-      1) menu_clean ;;
-      2) menu_files ;;
-      3) menu_apps ;;
-      4) menu_startup ;;
-      5) menu_maintenance ;;
-      6) menu_security ;;
-      7) menu_browser ;;
-      8) cmd_performance; echo; ask "Press Enter to go back: " ;;
-      9) menu_tweaks ;;
+      1) menu_scan ;;
+      2) menu_clean ;;
+      3) menu_files ;;
+      4) menu_apps ;;
+      5) menu_startup ;;
+      6) menu_maintenance ;;
+      7) menu_security ;;
+      8) menu_browser ;;
+      9) cmd_performance; echo; ask "Press Enter to go back: " ;;
+      10) menu_tweaks ;;
       *) echo "  Not a valid choice." ;;
     esac
   done
@@ -1919,7 +1984,7 @@ if [ $# -eq 0 ] && [ -t 0 ]; then cmd=menu; else cmd="${1:-scan}"; fi
 [ $# -gt 0 ] && shift
 case "$cmd" in
   menu)    MENU=1; menu_main ;;
-  scan)    cmd_scan ;;
+  scan)    cmd_scan "$@" ;;
   clean)   cmd_clean "$@" ;;
   big)     cmd_big "$@" ;;
   dupes)   cmd_dupes "$@" ;;
