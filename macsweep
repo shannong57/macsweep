@@ -6,7 +6,7 @@
 set -uf      # no globbing: every path below is literal
 IFS=$'\n'    # split lists on newlines only, so paths may contain spaces
 
-VERSION="0.17.0"
+VERSION="0.18.0"
 CATEGORIES=$'caches\nlogs\ntrash\nxcode\ndevcaches\nappcaches'
 OPTIN=backups   # cleaned only when named: never part of "clean all"
 MENU=0       # 1 when running inside the menu, which is always interactive
@@ -1199,6 +1199,86 @@ Brave\tBraveSoftware/Brave-Browser\tBrave Browser
 Arc\tArc/User Data\tArc
 Vivaldi\tVivaldi\tVivaldi'
 KEEP_FILE="$HOME/Library/Application Support/macsweep/keep-sites"
+# Sites that exist to follow you from site to site: ad, analytics and data-broker
+# networks, including the ad networks adult sites use. Nobody signs in to these, so
+# sites with a login (google.com, facebook.com) are left out on purpose.
+# ponytail: a short built-in list of the common ones, not a full blocklist. Fetch
+# and cache a public list (Disconnect, EasyPrivacy) if too many go unmarked.
+TRACKERS='2mdn.net
+360yield.com
+3lift.com
+adform.net
+adition.com
+adnxs.com
+adsrvr.org
+adsterra.com
+adsymptotic.com
+advertising.com
+agkn.com
+amazon-adsystem.com
+bidr.io
+bidswitch.net
+bluekai.com
+casalemedia.com
+chartbeat.com
+chartbeat.net
+contextweb.com
+criteo.com
+criteo.net
+crwdcntrl.net
+demdex.net
+dotomi.com
+doubleclick.net
+ero-advertising.com
+everesttech.net
+exelator.com
+exoclick.com
+exosrv.com
+eyeota.net
+google-analytics.com
+googleadservices.com
+googlesyndication.com
+googletagmanager.com
+gumgum.com
+hotjar.com
+id5-sync.com
+juicyads.com
+krxd.net
+liadm.com
+lijit.com
+mathtag.com
+media.net
+moatads.com
+openx.net
+outbrain.com
+plugrush.com
+popads.net
+popcash.net
+propellerads.com
+pubmatic.com
+quantserve.com
+rlcdn.com
+rubiconproject.com
+scorecardresearch.com
+semasio.net
+serving-sys.com
+sharethis.com
+sharethrough.com
+simpli.fi
+smartadserver.com
+spotxchange.com
+stickyadstv.com
+taboola.com
+tapad.com
+teads.tv
+trafficjunky.com
+trafficjunky.net
+trafficstars.com
+tremorhub.com
+tsyndicate.com
+turn.com
+yieldmo.com
+zemanta.com'
 
 # "browser<tab>profile<tab>app<tab>table<tab>column<tab>file" per cookie database.
 cookie_dbs() {
@@ -1766,16 +1846,19 @@ EOF
     i=0
     echo "$sites" | while IFS=$'\t' read -r c s; do
       i=$((i + 1)); mark=""
+      if echo "$TRACKERS" | grep -qxF -- "$s"; then mark="tracker"; fi
       if kept_sites | grep -qxF -- "$s"; then mark="kept"; fi
       printf "  %4s. %-40.40s %5s  %s\n" "$i" "$s" "$c" "$mark"
     done
     echo
     echo "  numbers  remove those sites      a  remove all except kept"
+    echo "  t        remove all trackers     (sites marked tracker: ad and tracking networks)"
     echo "  k 1 2    always keep sites       u 1 2  stop keeping sites      b  back"
     ask "Choose: "
     case "$reply" in
       b|B|"") return ;;
       a|A) picked="$list" ;;
+      t|T) picked=$(echo "$list" | grep -xF -- "$TRACKERS") || { echo "  No known trackers here."; continue; } ;;
       [kK]\ *|[uU]\ *)
         picked=$(pick "$list" "${reply#??}") || { echo "  Not a valid choice."; continue; }
         case "$reply" in [kK]*) keep_sites add "$picked" ;; *) keep_sites remove "$picked" ;; esac
