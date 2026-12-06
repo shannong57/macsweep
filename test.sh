@@ -744,6 +744,20 @@ echo "$out" | grep -q "awk:\|Remove 0 cookies" && fail "cookie count wrong for s
 menu "8\n$(pnum Work)\nu $(snum google.com)\nb\nb\nq\n" >/dev/null
 grep -qx "google.com" "$AS/macsweep/keep-sites" && fail "site not removed from keep list"
 
+# Trackers: marked in the list, and "t" removes them and nothing else.
+out=$(menu "8\n$(pnum Work)\nt\nb\nb\nq\n")
+echo "$out" | grep -q "No known trackers here" || fail "found trackers where there are none: $out"
+sqlite3 "$CH/Default/Cookies" "INSERT INTO cookies VALUES ('.doubleclick.net','g'),('ad.doubleclick.net','h'),('.exoclick.com','i'),('.notdoubleclick.net','j');"
+before=$(ck)
+out=$(menu "8\n$(pnum Work)\nb\nb\nq\n")
+echo "$out" | grep " doubleclick.net" | grep -q "tracker" || fail "tracker not marked: $out"
+echo "$out" | grep "google.com\|notdoubleclick" | grep -q "tracker" && fail "ordinary site marked as a tracker: $out"
+menu "8\n$(pnum Work)\nk $(snum exoclick.com)\nt\ny\nb\nb\nq\n" >/dev/null 2>&1
+[ "$(ck)" = $((before - 2)) ] || fail "t removed the wrong cookies: $before -> $(ck)"
+[ "$(sqlite3 "$CH/Default/Cookies" "SELECT count(*) FROM cookies WHERE host_key LIKE '%doubleclick.net' AND host_key NOT LIKE '%notdouble%'")" = 0 ] || fail "tracker cookies left behind"
+[ "$(sqlite3 "$CH/Default/Cookies" "SELECT count(*) FROM cookies WHERE host_key = '.exoclick.com'")" = 1 ] || fail "t removed a kept tracker"
+menu "8\n$(pnum Work)\nu $(snum exoclick.com)\nb\nb\nq\n" >/dev/null
+
 menu "8\n$(pnum default-release)\n1\ny\nb\nb\nq\n" >/dev/null
 [ "$(sqlite3 "$FF/cookies.sqlite" "SELECT count(*) FROM moz_cookies")" = 1 ] || fail "Firefox cookie not removed"
 
@@ -917,6 +931,7 @@ menu "4\n3\n$n\ny\nb\nb\nq\n" >/dev/null; [ ! -e "$L/Caches/com.newgone.other" ]
 mk "$L/Caches/com.scangone.thing/x" 120000000
 stub sysctl '[ "$2" = kern.boottime ] && echo "{ sec = $(( $(date +%s) - 20 * 86400 )), usec = 0 }"'
 stub brew '[ "$1" = outdated ] && echo "git (2.1) < 2.2"'
+stub mas ':'   # a real mas on the Mac running the tests would add its own updates
 export MACSWEEP_BIG_MB=2
 : > "$calls"
 out=$("$ms" scan --all 2>/dev/null)
