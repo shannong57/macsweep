@@ -761,6 +761,33 @@ menu "8\n$(pnum Work)\nu $(snum exoclick.com)\nb\nb\nq\n" >/dev/null
 menu "8\n$(pnum default-release)\n1\ny\nb\nb\nq\n" >/dev/null
 [ "$(sqlite3 "$FF/cookies.sqlite" "SELECT count(*) FROM moz_cookies")" = 1 ] || fail "Firefox cookie not removed"
 
+# Browser caches: c clears every browser's caches and nothing else.
+BC="$HOME/Library/Caches"
+mk "$CH/Default/Code Cache/blob"; mk "$BC/Google/Chrome/Default/Cache/blob"; mk "$BC/Firefox/Profiles/abc/cache2/blob"
+mk "$AS/Fake Chat/Code Cache/blob"; mk "$BC/com.foo/blob"
+menu "8\nc\nn\nb\nq\n" | grep -q " Chrome caches" || fail "browser caches not listed by browser"
+[ -f "$CH/Default/Code Cache/blob" ] || fail "cleaned browser caches after declining"
+menu "8\nb\nq\n" | grep -q "Clean all browser caches" || fail "no clean-all-caches choice"
+menu "8\nc\ny\nb\nq\n" >/dev/null
+[ ! -e "$CH/Default/Code Cache/blob" ] && [ ! -e "$BC/Google/Chrome/Default" ] && [ ! -e "$BC/Firefox/Profiles" ] || fail "browser caches not cleared"
+[ -f "$AS/Fake Chat/Code Cache/blob" ] && [ -f "$BC/com.foo/blob" ] && [ -f "$CH/Default/Cookies" ] || fail "browser cache clean took other things"
+"$ms" clean --dry-run | grep -q "com.apple.Safari" && fail "browsers is part of clean all"
+
+# History: h removes Chromium history files in every profile, and only those.
+menu "8\nh\nb\nq\n" | grep -q "history found" || fail "offered to remove history that isn't there"
+mk "$CH/Default/History"; mk "$CH/Default/Visited Links"; mk "$CH/Profile 1/History"
+mk "$CH/Default/Bookmarks"; mk "$CH/Default/Login Data"; mk "$FF/places.sqlite"; mk "$AS/Fake Chat/Default/History"
+menu "8\nh\nn\nb\nq\n" >/dev/null
+[ -f "$CH/Default/History" ] || fail "removed history after declining"
+out=$(PS_OUT="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" menu "8\nh\ny\nn\nb\nq\n" 2>&1)
+[ -f "$CH/Default/History" ] || fail "removed history from an open browser: $out"
+echo "$out" | grep -q "left alone" || fail "no word that an open browser was skipped: $out"
+out=$(menu "8\nh\ny\nb\nq\n")
+echo "$out" | grep -q "rm -f .*History" || fail "history command not shown: $out"
+[ ! -e "$CH/Default/History" ] && [ ! -e "$CH/Default/Visited Links" ] && [ ! -e "$CH/Profile 1/History" ] || fail "history not removed"
+[ -f "$CH/Default/Bookmarks" ] && [ -f "$CH/Default/Login Data" ] && [ -f "$CH/Default/Cookies" ] || fail "history removal took other browser data"
+[ -f "$FF/places.sqlite" ] && [ -f "$AS/Fake Chat/Default/History" ] || fail "history removal reached outside the Chromium browsers"
+
 # Junk categories and cleanup tasks
 mk "$HOME/Library/Developer/Xcode/iOS DeviceSupport/17.0/x"
 B="$HOME/Library/Application Support/MobileSync/Backup"; mk "$B/abc/Info.plist"

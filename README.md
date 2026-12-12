@@ -16,7 +16,7 @@ $ macsweep
   5. Startup items
   6. Maintenance
   7. Security check
-  8. Browser cleanup        (cookies, site by site)
+  8. Browser cleanup        (cookies, caches, history)
   9. Performance check
  10. Tweaks                 (hidden settings)
   q  Quit
@@ -66,7 +66,7 @@ Or clone the repo and put `macsweep` anywhere on your `PATH`.
 - **Startup items:** see what launches in the background and who signed it. `!` marks programs that are unsigned, damaged or missing. Login items stay in System Settings.
 - **Maintenance:** flush DNS, rebuild Spotlight, remove Time Machine local snapshots, fix duplicate "Open With" entries, check the startup disk, and clean up Homebrew, unavailable Xcode simulators and Docker.
 - **Security check:** see whether Gatekeeper, System Integrity Protection, FileVault and the firewall are on, and flag configuration profiles, unsigned apps and suspect startup items. You can turn off a flagged startup item and move it to the Trash. This is not a malware scan: it checks settings and signatures only.
-- **Browser cleanup:** remove cookies site by site in Chrome, Edge, Brave, Arc, Vivaldi and Firefox, and keep a list of sites to always keep, such as your bank and email. Known ad and tracking networks are marked `tracker`, and `t` removes all of them at once; the built-in list covers the common ones, not every tracker. The browser must be closed. Removed cookies sign you out of those sites and can't be restored. Passwords, history and bookmarks are never touched. Safari isn't supported: use Safari > Settings > Privacy > Manage Website Data.
+- **Browser cleanup:** remove cookies site by site in Chrome, Edge, Brave, Arc, Vivaldi and Firefox, and keep a list of sites to always keep, such as your bank and email. Known ad and tracking networks are marked `tracker`, and `t` removes all of them at once; the built-in list covers the common ones, not every tracker. The browser must be closed. Removed cookies sign you out of those sites and can't be restored. `c` cleans the caches of every browser at once, Safari included (the same as `macsweep clean browsers`). `h` removes all browsing history from Chrome, Edge, Brave, Arc and Vivaldi, in every profile: the pages you visited, the downloads list and address bar suggestions. That can't be undone, the browser must be closed, and history synced to your account stays there until you clear it in the browser. Passwords and bookmarks are never touched. Safari cookies and Safari and Firefox history aren't supported: use Safari > Settings > Privacy > Manage Website Data and the browser's History menu.
 - **Performance check:** the apps using the most CPU and memory right now, plus memory pressure, swap, overheating, free disk space, time since the last restart and battery health. Report only.
 - **Tweaks:** turn hidden macOS settings on or off: no `.DS_Store` files on network drives, an instant Dock, fewer animations, hidden files and the path bar in Finder, and faster Time Machine backups until the next restart. Each shows whether it's on, and turning it off puts back Apple's default. Turning off Gatekeeper or System Integrity Protection is left out on purpose.
 
@@ -79,7 +79,7 @@ Everything in the menu that can run unattended also has a direct command.
 | `macsweep` | Open the menu. Without a terminal, it runs `scan` instead |
 | `macsweep scan` | Show reclaimable space per category |
 | `macsweep scan --all` | Check the whole Mac and list what's worth doing (report only) |
-| `macsweep clean [CATEGORY...]` | Delete junk, asking first. `--dry-run` previews, `--yes` skips the prompt. App caches show as one line per app; `--verbose` lists every folder |
+| `macsweep clean [CATEGORY...]` | Delete junk, asking first. `--dry-run` previews, `--yes` skips the prompt. App and browser caches show as one line per app or browser; `--verbose` lists every folder |
 | `macsweep big [PATH] [--min MB]` | List the 20 largest files (report only, never deletes) |
 | `macsweep dupes [PATH] [--min MB]` | List files with identical contents (report only, never deletes) |
 | `macsweep uninstall APP [--yes]` | Remove an app and everything it left behind. `--dry-run` shows what would go and removes nothing |
@@ -98,6 +98,7 @@ Everything in the menu that can run unattended also has a direct command.
 | `xcode` | `~/Library/Developer/Xcode/DerivedData`, `~/Library/Developer/CoreSimulator/Caches`, and the `DeviceSupport` folders in `~/Library/Developer/Xcode`. Xcode rebuilds these when needed. It also asks Xcode to delete the simulators it can no longer run (`xcrun simctl delete unavailable`). If no Xcode is installed at all, every simulator in `~/Library/Developer/CoreSimulator/Devices` is cleared, since nothing can run them |
 | `devcaches` | `~/.npm/_cacache`, `~/.gradle/caches`, `~/.cache` |
 | `appcaches` | Cache folders that Chrome, Slack, Notion and other Chromium or Electron apps keep in `~/Library/Application Support` (`Cache`, `Code Cache`, `GPUCache`, `CacheStorage` and similar). Logins, history and settings stay. The apps rebuild these, so they start slower once afterwards |
+| `browsers` | Only the browsers' caches: Chrome, Edge, Brave, Arc, Vivaldi, Firefox and Safari. Only when named: a plain `macsweep clean` already covers them through `caches` and `appcaches`. This is what `c` in Browser cleanup runs |
 | `backups` | `~/Library/Application Support/MobileSync/Backup`: iPhone and iPad backups. Only cleaned when you pick it, never by "clean all". They may be the only copy of a device and are deleted, not moved to the Trash |
 
 ## Safety
