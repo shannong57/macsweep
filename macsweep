@@ -6,7 +6,7 @@
 set -uf      # no globbing: every path below is literal
 IFS=$'\n'    # split lists on newlines only, so paths may contain spaces
 
-VERSION="0.18.0"
+VERSION="0.19.0"
 CATEGORIES=$'caches\nlogs\ntrash\nxcode\ndevcaches\nappcaches'
 OPTIN=backups   # cleaned only when named: never part of "clean all"
 MENU=0       # 1 when running inside the menu, which is always interactive
@@ -25,7 +25,7 @@ Usage:
   macsweep clean [CATEGORY...]        Delete junk (all categories if none given)
       -n, --dry-run                   Show what would be deleted, delete nothing
       -y, --yes                       Don't ask for confirmation
-      -v, --verbose                   List every app cache folder, not one line per app
+      -v, --verbose                   List every cache folder, not one line per app or browser
   macsweep big [PATH] [--min MB]      List the 20 largest files (default: ~, 500 MB)
   macsweep dupes [PATH] [--min MB]    List files with identical contents (default: ~, 10 MB)
   macsweep uninstall APP [--yes]      Remove an app and everything it left behind
@@ -55,6 +55,8 @@ Categories:
   devcaches  npm, Gradle and ~/.cache (pip, etc.)
   appcaches  Cache folders apps keep in ~/Library/Application Support (Chrome, Slack, Notion...)
   backups    iPhone and iPad backups. Only when named; never part of "clean all"
+  browsers   Only the browsers' caches: Chrome, Edge, Brave, Arc, Vivaldi, Firefox and Safari.
+             Only when named: "clean all" already covers them through caches and appcaches
 
 Cleaning only touches your own home folder and never needs sudo.
 Some Maintenance tasks in the menu ask for your admin password, and so does
@@ -83,6 +85,7 @@ no_xcode() { ! sim_xcode >/dev/null && [ -z "$(xcodes)" ]; }
 
 # Directories whose *contents* get cleared for a category.
 targets() {
+  local d
   case "$1" in
     caches)    echo "$HOME/Library/Caches" ;;
     logs)      echo "$HOME/Library/Logs" ;;
@@ -104,6 +107,11 @@ targets() {
                  -o -name GPUCache -o -name ShaderCache -o -name GrShaderCache -o -name DawnCache -o -name DawnGraphiteCache \
                  -o -name DawnWebGPUCache -o -name GraphiteDawnCache -o -name CachedData -o -name CacheStorage -o -name ScriptCache \) \
                  -prune ! -path "*/com.apple.*" ! -empty 2>/dev/null | sort ;;
+    # Only the browsers' share of caches and appcaches, for Browser cleanup.
+    browsers)  targets appcaches | grep -F -- "$(for d in $(echo "$BROWSERS" | cut -f2); do echo "$HOME/Library/Application Support/$d/"; done)"
+               for d in $(echo "$BROWSERS" | cut -f2; echo Firefox); do echo "$HOME/Library/Caches/$d"; done
+               echo "$HOME/Library/Caches/com.apple.Safari"
+               echo "$HOME/Library/Containers/com.apple.Safari/Data/Library/Caches" ;;
     *) return 1 ;;
   esac
 }
@@ -185,6 +193,20 @@ appcaches_by_app() {
   done
 }
 
+# The browser caches as one line per browser. clean --verbose lists every folder.
+caches_by_browser() {
+  local all name d t kb
+  all=$(targets browsers)
+  { echo "$BROWSERS" | cut -f1,2; printf 'Firefox\tFirefox\nSafari\tcom.apple.Safari\n'; } | while IFS=$'\t' read -r name d; do
+    kb=0
+    for t in $(echo "$all" | grep -F -- "/$d"); do
+      if blocked "$t"; then echo "  skipped   $t (no access). $FDA_HINT"; continue; fi
+      safe_target "$t" && kb=$((kb + $(size_kb "$t")))
+    done
+    [ "$kb" -gt 0 ] && printf "  %8s  %s caches\n" "$(echo "$kb" | human)" "$name"
+  done
+}
+
 cmd_clean() {
   local dry=0 yes=0 all=0 cats="" cat d before after freed=0 sims="$HOME/Library/Developer/CoreSimulator/Devices"
   while [ $# -gt 0 ]; do
@@ -193,7 +215,7 @@ cmd_clean() {
       -y|--yes)     yes=1 ;;
       -v|--verbose) all=1 ;;
       -*) die "unknown option: $1" ;;
-      *) targets "$1" >/dev/null || die "unknown category: $1 (try: caches logs trash xcode devcaches appcaches backups)"
+      *) targets "$1" >/dev/null || die "unknown category: $1 (try: caches logs trash xcode devcaches appcaches backups browsers)"
          cats="$cats$1"$'\n' ;;
     esac
     shift
@@ -203,6 +225,7 @@ cmd_clean() {
   echo "Will clear:"
   for cat in $cats; do
     if [ "$cat" = appcaches ] && [ "$all" != 1 ]; then appcaches_by_app; continue; fi
+    if [ "$cat" = browsers ] && [ "$all" != 1 ]; then caches_by_browser; continue; fi
     for d in $(targets "$cat"); do
       if blocked "$d"; then echo "  skipped   $d (no access). $FDA_HINT"; continue; fi
       safe_target "$d" || continue
@@ -1341,6 +1364,23 @@ keep_sites() {  # keep_sites add|remove SITES
   mv "$KEEP_FILE.new" "$KEEP_FILE"
 }
 
+# "app<tab>file" per file that holds browsing history: visited pages, the downloads
+# list and address bar suggestions. Chromium only, where the browser starts a new empty
+# file when one is gone. Bookmarks, passwords, cookies and open tabs are in other files.
+# ponytail: Firefox keeps history in the same database as bookmarks, and Safari's is
+# synced through iCloud by a background service, so both are left to the browser's own
+# Clear History. Add them with SQL per browser if that's wanted.
+history_files() {
+  local AS="$HOME/Library/Application Support" name dir app f
+  echo "$BROWSERS" | while IFS=$'\t' read -r name dir app; do
+    for f in $(find "$AS/$dir" -mindepth 2 -maxdepth 2 -type f \( -name History -o -name History-journal \
+        -o -name "Visited Links" -o -name "Top Sites" -o -name "Top Sites-journal" -o -name Shortcuts -o -name Shortcuts-journal \
+        -o -name "Network Action Predictor" -o -name "Network Action Predictor-journal" \) 2>/dev/null | sort); do
+      printf "%s\t%s\n" "$app" "$f"
+    done
+  done
+}
+
 browser_running() { case "$(ps -axo command=)" in *"/$1.app/Contents/MacOS/"*) return 0 ;; esac; return 1; }
 
 # "value<tab>app" for the five biggest users of CPU or memory. Helper processes
@@ -1883,12 +1923,36 @@ EOF
   done
 }
 
+menu_history() {
+  local files apps app f
+  files=$(history_files)
+  [ -n "$files" ] || { echo "  No Chrome, Edge, Brave, Arc or Vivaldi history found."; return; }
+  apps=$(echo "$files" | cut -f1 | sort -u)
+  echo "  Remove all browsing history, in every profile, from:"
+  echo "$apps" | sed 's/^/    /'
+  echo "  That's the pages you visited, the downloads list (not the downloaded files) and"
+  echo "  address bar suggestions. Bookmarks, passwords, cookies and open tabs stay."
+  echo "  This can't be undone. If a browser syncs history with your account, the synced"
+  echo "  copy stays there and can come back: clear it in the browser too."
+  confirm "Remove all history?" || return
+  for app in $apps; do
+    if browser_running "$app"; then
+      echo "  $app is open, and macsweep won't change its history while it's open."
+      if ! confirm "Force quit $app? Unsaved work in it will be lost." || ! force_quit "/$app.app" || browser_running "$app"; then
+        echo "  $app's history was left alone."; continue
+      fi
+    fi
+    for f in $(echo "$files" | A="$app" awk -F'\t' '$1 == ENVIRON["A"] { print $2 }'); do run rm -f "$f"; done
+    echo "  Removed $app's history."
+  done
+}
+
 menu_browser() {
   local dbs row i name label app table col db c
   while :; do
     dbs=$(cookie_dbs)
     echo
-    echo "  Browser cleanup: cookies"
+    echo "  Browser cleanup — scanning..."
     if [ -z "$dbs" ]; then
       echo "  No Chrome, Edge, Brave, Arc, Vivaldi or Firefox profiles found."
     else
@@ -1900,12 +1964,20 @@ menu_browser() {
       done
     fi
     echo
-    echo "  Safari: use Safari > Settings > Privacy > Manage Website Data."
-    echo "  Browser caches are part of Clean up junk. Passwords, history and bookmarks are never touched."
+    echo "  number  remove that profile's cookies, site by site"
+    echo "  c       Clean all browser caches   ($(category_kb browsers | human))"
+    echo "  h       Remove all history         (Chrome, Edge, Brave, Arc, Vivaldi)"
+    echo "  b       Back"
     echo
-    ask "Which profile? (number, b to go back): "
+    echo "  Safari cookies: use Safari > Settings > Privacy > Manage Website Data."
+    echo "  Safari and Firefox history: use the History menu in the browser."
+    echo "  Passwords and bookmarks are never touched."
+    echo
+    ask "Choose: "
     case "$reply" in
       b|B|"") return ;;
+      c|C) cmd_clean browsers; continue ;;
+      h|H) menu_history; continue ;;
       *[!0-9]*) echo "  Not a valid choice."; continue ;;
     esac
     row=$(echo "$dbs" | sed -n "${reply}p" 2>/dev/null)
@@ -2037,7 +2109,7 @@ menu_main() {
     echo "  5. Startup items"
     echo "  6. Maintenance"
     echo "  7. Security check"
-    echo "  8. Browser cleanup        (cookies, site by site)"
+    echo "  8. Browser cleanup        (cookies, caches, history)"
     echo "  9. Performance check"
     echo " 10. Tweaks                 (hidden settings)"
     echo "  q  Quit"
