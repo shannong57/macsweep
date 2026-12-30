@@ -59,6 +59,8 @@ gone() {
 }
 
 build
+# Shared folders the package would otherwise create. macsweep leaves those, so they are part of the "before".
+sudo mkdir -p /usr/local/lib /usr/local/bin /Library/PrivilegedHelperTools
 sudo installer -pkg "$w/tool.pkg" -target / >/dev/null; snapshot > "$w/before"
 echo "== uninstall, dry run"; put
 "$ms" uninstall "Mse Dummy" --dry-run | tee "$w/out"
