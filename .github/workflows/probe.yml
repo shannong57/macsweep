@@ -17,7 +17,7 @@ jobs:
       - run: sw_vers; uname -m; id
       - name: btm
         run: |
-          sfltool dumpbtm | head -c 6000; echo; echo ==== sudo; sudo sfltool dumpbtm | head -c 9000
+          t() { perl -e 'alarm shift; exec @ARGV' "$@"; }; t 5 sfltool dumpbtm | head -c 3000 || echo TIMEOUT; echo ==== sudo; t 20 sudo sfltool dumpbtm | head -c 9000 || echo TIMEOUT
       - name: open at login
         run: |
           mkdir -p /tmp/w/Dummy.app/Contents/MacOS
@@ -27,15 +27,15 @@ jobs:
           P
           sudo cp -R /tmp/w/Dummy.app "/Applications/Ms Dummy.app"
           sudo cp -R /tmp/w/Dummy.app "/Applications/Ms Other.app"
-          (sleep 60; killall osascript) & 
-          osascript -e 'tell application "System Events" to make login item at end with properties {path:"/Applications/Ms Dummy.app", hidden:false}' || true
-          osascript -e 'tell application "System Events" to make login item at end with properties {path:"/Applications/Ms Other.app", hidden:false}' || true
-          osascript -e 'tell application "System Events" to get the properties of every login item' || true
-          sleep 3; sfltool dumpbtm | grep -B6 -A12 "Ms " || true
+          osa() { perl -e 'alarm shift; exec @ARGV' 20 osascript "$@"; }
+          osa -e 'tell application "System Events" to make login item at end with properties {path:"/Applications/Ms Dummy.app", hidden:false}' || true
+          osa -e 'tell application "System Events" to make login item at end with properties {path:"/Applications/Ms Other.app", hidden:false}' || true
+          osa -e 'tell application "System Events" to get the properties of every login item' || true
+          sleep 3; perl -e 'alarm shift; exec @ARGV' 20 sudo sfltool dumpbtm | grep -B6 -A12 "Ms " || true
           echo === after rm
           sudo rm -rf "/Applications/Ms Dummy.app"; sudo mv "/Applications/Ms Other.app" ~/.Trash/ ; sleep 5
-          osascript -e 'tell application "System Events" to get the properties of every login item' || true
-          sfltool dumpbtm | grep -B6 -A12 "Ms " || true
+          osa -e 'tell application "System Events" to get the properties of every login item' || true
+          perl -e 'alarm shift; exec @ARGV' 20 sudo sfltool dumpbtm | grep -B6 -A12 "Ms " || true
       - name: receipts
         run: |
           pkgutil --pkgs | head -80
