@@ -14,8 +14,15 @@ jobs:
         run: echo "PATH=/bin:$PATH" >> "$GITHUB_ENV"
       - run: env bash --version | head -n 1
       - run: bash test.sh
+  e2e:   # installs real packages on the throwaway Mac and removes them again
+    runs-on: macos-15-intel   # on Intel, Homebrew shares /usr/local with installers: the layout with most to get wrong
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: PATH=/bin:$PATH /bin/bash test.sh
+      - run: /bin/bash e2e.sh
   shellcheck:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: shellcheck macsweep test.sh
+      - run: shellcheck macsweep test.sh e2e.sh

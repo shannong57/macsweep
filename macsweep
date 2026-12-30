@@ -6,7 +6,7 @@
 set -uf      # no globbing: every path below is literal
 IFS=$'\n'    # split lists on newlines only, so paths may contain spaces
 
-VERSION="0.19.0"
+VERSION="0.20.0"
 CATEGORIES=$'caches\nlogs\ntrash\nxcode\ndevcaches\nappcaches'
 OPTIN=backups   # cleaned only when named: never part of "clean all"
 MENU=0       # 1 when running inside the menu, which is always interactive
@@ -60,7 +60,8 @@ Categories:
 
 Cleaning only touches your own home folder and never needs sudo.
 Some Maintenance tasks in the menu ask for your admin password, and so does
-removing an app's system-wide files (uninstall, leftovers).
+removing an app's system-wide files (uninstall, leftovers). Those two also take
+care of login items and of what an app's installer put in /usr/local, /opt and /etc.
 What uninstall and leftovers removed is recorded in
 ~/Library/Application Support/macsweep/removed.log
 EOF
@@ -280,7 +281,8 @@ cmd_big() {
     | while IFS=$'\t' read -r kb f; do printf "  %8s  %s\n" "$(echo "$kb" | human)" "$f"; done
 }
 
-plist_get() { plutil -extract "$2" raw -o - "$1" 2>/dev/null; }
+# Nothing when the key isn't there: macOS 15 prints that error where the value would go.
+plist_get() { local v; v=$(plutil -extract "$2" raw -o - "$1" 2>/dev/null) && echo "$v"; }
 
 # "KB<tab>path" per app, by name whatever its case. Apple's own apps are left out, except Xcode
 # and macOS installers.
@@ -411,12 +413,317 @@ dock_forget() {  # dock_forget ID
   rm -f "$tmp"
 }
 
-# Clears the installer's records of an app's packages, its saved preferences still held
-# in memory, and its Dock icon.
-forget_app() {  # forget_app ID
-  case "$1" in ''|.*|*[!A-Za-z0-9._-]*) return 0 ;; esac
-  remove_items "$(pkgutil --pkgs 2>/dev/null | ID="$1" M="${MAKER:-}" awk '{ l = tolower($0); i = tolower(ENVIRON["ID"]); m = ENVIRON["M"] } l == i || index(l, i ".") == 1 || (m != "" && index(l, m ".") == 1)' | without_theirs | sed 's/^/pkg:/')"
+# ---- What installers put on the Mac, from the records macOS keeps of them
+# What one package's record lists, as "package<tab>kind<tab>path" lines. Kinds: file and dir for
+# the places in OUTSIDE, app for a whole app elsewhere, rest for any other file, and odd for a
+# name that can't be handled. Paths leave out ROOT. With "first", one line stands for all the rest.
+pkg_list() {  # pkg_list PKG all|first
+  local loc kind
+  loc=$(pkgutil --pkg-info "$1" 2>/dev/null | sed -n 's/^location: //p')
+  for kind in file dir; do
+    pkgutil "--only-${kind}s" --files "$1" 2>/dev/null | PKG="$1" LOC="$loc" awk -v kind="$kind" -v show="$2" '
+      { p = "/" ENVIRON["LOC"] "/" $0; gsub(/\/(\.?\/)+/, "/", p); sub(/^\/(etc|var|tmp)\//, "/private&", p); k = kind
+        if (!match(p, /^\/(usr\/local|opt|private\/etc)\//)) {   # Apple only matters where it shares a folder with others
+          if (kind == "dir" || index(ENVIRON["PKG"], "com.apple.") == 1) next
+          k = "rest"
+          if (match(p, /\.app\//)) { p = substr(p, 1, RSTART + 3); k = "app"; if (p == app) next; app = p } }
+        if (p ~ /\/\.\.(\/|$)/ || index(p, "\t")) { p = "?"; k = "odd" }
+        if (k == "rest" && show == "first" && rest++) next
+        if (k == "app" && p in seen) next
+        seen[k == "app" ? p : ""]; print ENVIRON["PKG"] "\t" k "\t" p }'
+  done
+}
+# Every record read once into a file. Call it where the list is made, not in a $(...): a
+# subshell's file is gone when it ends. The rest is left out (see pkg_list): one package can
+# list 100,000 files, and few are ever looked at.
+PKG_DB=""
+load_pkgs() {
+  local pkg
+  if [ -z "$PKG_DB" ]; then
+    PKG_DB=$(mktemp) || die "can't make a temporary file"
+    trap 'rm -f "$PKG_DB"' EXIT
+  fi
+  for pkg in $(pkgutil --pkgs 2>/dev/null); do pkg_list "$pkg" first; done > "$PKG_DB"
+}
+
+pkg_paths() {  # pkg_paths KIND PKGS
+  [ -n "$PKG_DB" ] || return 0
+  W="$2" awk -F'\t' -v k="$1" 'BEGIN { n = split(ENVIRON["W"], a, "\n"); for (i = 1; i <= n; i++) P[a[i]] } $2 == k && ($1 in P) { print $3 }' "$PKG_DB" | sort -u
+}
+pkg_rest() { pkg_list "$1" all | awk -F'\t' '$2 == "rest" { print $3 }'; }   # pkg_rest PKG
+
+# Whether a path exists, or sits in a folder we may not look into.
+there() {
+  local d="$1"
+  if [ -e "$d" ] || [ -L "$d" ]; then return 0; fi
+  while [ -n "$d" ] && [ ! -d "$d" ]; do d="${d%/*}"; done
+  [ -n "$d" ] && [ ! -x "$d" ]
+}
+
+# Whether anything a package installed is still on the Mac. With SET, files that a package outside
+# it also lists don't count: that package's record covers them.
+pkg_remains() {  # pkg_remains PKG [SET]
+  local p
+  [ -z "$(pkg_paths odd "$1")" ] || return 0
+  for p in $(pkg_paths app "$1"; pkg_paths rest "$1"; pkg_paths file "$1" | if [ -n "${2:-}" ]; then not_theirs file "$2"; else cat; fi); do
+    if there "$ROOT_REAL$p"; then return 0; fi
+  done
+  while read -r p; do if there "$ROOT_REAL$p"; then return 0; fi; done < <(pkg_rest "$1" 2>/dev/null)
+  return 1
+}
+
+# Whether a package put an app in Applications and none of its apps are there any more. A package
+# that never had one (a command line tool like Go or the AWS CLI) is never a leftover.
+pkg_app_gone() {  # pkg_app_gone PKG
+  local a n=0
+  for a in $(pkg_paths app "$1" | grep '^/Applications/'); do
+    if there "$ROOT_REAL$a"; then return 1; fi
+    n=1
+  done
+  [ "$n" = 1 ]
+}
+
+# The programs that startup jobs run, with their arguments, except those of the plists in GOING.
+job_programs() {  # job_programs GOING
+  local f i
+  for f in $(find "$ROOT/Library/LaunchAgents" "$ROOT/Library/LaunchDaemons" "$HOME/Library/LaunchAgents" -maxdepth 1 -name "*.plist" 2>/dev/null | grep -vxF -e "$1"); do
+    plist_get "$f" Program
+    for i in 0 1 2 3; do plist_get "$f" "ProgramArguments.$i"; done
+  done
+}
+
+# Whether a package's files must all stay: it also installed an app that is still there, or a
+# startup job that isn't going runs one of its files.
+pkg_in_use() {  # pkg_in_use PKG APP JOBS
+  local a
+  for a in $(pkg_paths app "$1" | grep '^/Applications/'
+             [ -n "$2" ] || pkg_paths file "$1" | awk 'match($0, /\.app\//) { print substr($0, 1, RSTART + 3) }' | sort -u); do
+    if [ "$ROOT_REAL$a" != "$2" ] && there "$ROOT_REAL$a"; then return 0; fi
+  done
+  [ -n "$3" ] || return 1
+  pkg_paths file "$1" | grep "$OUTSIDE" | JOBS="$3" awk 'index(ENVIRON["JOBS"], $0) { f = 1; exit } END { exit !f }'
+}
+
+# Drops the paths that a package outside PKGS also installed.
+not_theirs() {  # not_theirs KIND PKGS
+  W="$2" awk -F'\t' -v k="$1" 'BEGIN { n = split(ENVIRON["W"], a, "\n"); for (i = 1; i <= n; i++) P[a[i]] }
+    NR == FNR { if ($2 == k && !($1 in P)) T[tolower($3)]; next } !(tolower($0) in T)' "$PKG_DB" -
+}
+
+# The places outside the Library folders where a package's files may be removed. In /etc only the
+# folders made for others to add files to: a package can also have overwritten one of macOS's own.
+# Never what Homebrew or MacPorts manage.
+OUTSIDE='^/\(usr/local\|opt\|private/etc\)/'
+outside_ok() {
+  case "$1" in
+    /usr/local/Homebrew/*|/usr/local/Cellar/*|/usr/local/Caskroom/*|/usr/local/opt/*|/usr/local/var/homebrew/*) return 1 ;;
+    /opt/homebrew/*|/opt/local/*|/private/etc/*/com.apple.*|/private/etc/newsyslog.d/wifi.conf) return 1 ;;
+    /usr/local/?*|/opt/?*) return 0 ;;
+    /private/etc/paths.d/?*|/private/etc/manpaths.d/?*|/private/etc/sudoers.d/?*|/private/etc/newsyslog.d/?*|/private/etc/resolver/?*) return 0 ;;
+  esac
+  return 1
+}
+
+# The files these packages put outside the Library folders, that are still there and safe to
+# remove with them. Read from the packages' own records, so nothing else in a shared folder
+# like /usr/local/bin is touched. A file stays when another package installed it too, when its
+# folder is now a link to somewhere else, or when it is now a link into Homebrew or another app.
+# APP is the app being removed and GOING its other files. SET: packages that may share a file.
+pkg_files() {  # pkg_files PKGS [APP] [GOING] [SET]
+  local pkg p jobs list="" dir="" real="" to app="${2:-}" set="${4:-$1}"
+  [ -n "$1" ] && [ -s "$PKG_DB" ] || return 0
+  jobs=$(job_programs "${3:-}")
+  for pkg in $1; do
+    case "$pkg" in com.apple.*|sh.brew.*|org.macports.*) continue ;; esac
+    pkg_in_use "$pkg" "$app" "$jobs" || list="$list$pkg"$'\n'
+  done
+  [ -n "$list" ] || return 0
+  pkg_paths file "$list" | grep "$OUTSIDE" | not_theirs file "$set" | while read -r p; do
+    if [ ! -L "$ROOT_REAL$p" ] && [ ! -f "$ROOT_REAL$p" ]; then continue; fi
+    if [ "${p%/*}" != "$dir" ]; then dir="${p%/*}"; real=$(cd -P "$ROOT_REAL$dir" 2>/dev/null && pwd -P); fi
+    case "$real" in "$ROOT_REAL"/*) ;; *) continue ;; esac
+    p="${real#"$ROOT_REAL"}/${p##*/}"
+    outside_ok "$p" || continue
+    if [ -L "$ROOT_REAL$p" ]; then
+      to=$(readlink "$ROOT_REAL$p"); case "$to" in /*) ;; *) to="$real/$to" ;; esac
+      to="$(cd -P "${to%/*}/" 2>/dev/null && pwd -P)/${to##*/}"; to="${to#"$ROOT_REAL"}"
+      case "$to" in /usr/local/Homebrew/*|/usr/local/Cellar/*|/usr/local/Caskroom/*|/usr/local/opt/*|/opt/homebrew/*|/opt/local/*) continue ;; esac
+      case "$to/" in *.app/*) to="$ROOT_REAL${to%%.app/*}"; to="${to%.app}.app"; if [ "$to" != "$app" ] && [ -e "$to" ]; then continue; fi ;; esac
+    fi
+    echo "$p"
+  done | not_theirs file "$set" | sort -u | R="$ROOT_REAL" awk '{ print ENVIRON["R"] $0 }'
+}
+
+# Folders that belong to everyone, as a pattern: never removed, and never named as a package's own.
+SHARED='^$|^(/usr|/usr/local|/opt|/private|/private/(etc|var|tmp)|/private/etc/([^/]+[.]d|resolver)|/Users|/Users/Shared|/Library|/Library/[^/]+|/Applications|/Applications/Utilities)$'
+SHARED="$SHARED"'|^/usr/local/(bin|sbin|lib|libexec|include|share|etc|var|opt|man|src|doc|info|Frameworks)$'
+SHARED="$SHARED"'|^/usr/local/(share/)?man/[^/]+$|^/usr/local/(share|lib|etc|var)/(man|doc|info|locale|zsh|fish|bash-completion|bash_completion[.]d|pkgconfig|cmake|applications|icons|aclocal|log|run|cache|db|lib|python[0-9.]*)$'
+SHARED="$SHARED"'|^/usr/local/share/(zsh/site-functions|bash-completion/completions|fish/[^/]+|icons/hicolor(/.*)?|locale/.*)$'
+
+# The packages' own folders in /usr/local and /opt, deepest first. They go only once empty.
+pkg_dirs() {  # pkg_dirs PKGS
+  local d
+  pkg_paths dir "$1" | grep '^/\(usr/local\|opt\)/' | S="$SHARED" awk '$0 !~ ENVIRON["S"]' | not_theirs dir "$1" | sort -r | while read -r d; do
+    [ "$(cd -P "$ROOT_REAL$d" 2>/dev/null && pwd -P)" = "$ROOT_REAL$d" ] && outside_ok "$d/x" && echo "$ROOT_REAL$d"
+  done
+}
+
+# Files as "KB<tab>path<tab>count": one line per package folder, or per file in a shared folder.
+by_folder() {  # by_folder FILES
+  [ -n "$1" ] || return 0
+  echo "$1" | tr '\n' '\0' | xargs -0 ls -dsk 2>/dev/null | R="$ROOT_REAL" S="$SHARED" awk '
+    { kb = $1; p = $0; sub(/^ *[0-9]+ /, "", p); n = split(substr(p, length(ENVIRON["R"]) + 1), c, "/"); g = ""
+      for (i = 2; i < n && g ~ ENVIRON["S"]; i++) g = g "/" c[i]
+      g = (g ~ ENVIRON["S"]) ? p : ENVIRON["R"] g
+      if (!(g in num)) order[++m] = g
+      num[g]++; size[g] += kb; last[g] = p }
+    END { for (i = 1; i <= m; i++) { g = order[i]; print size[g] "\t" (num[g] == 1 ? last[g] : g) "\t" num[g] } }'
+}
+print_files() {  # print_files FILES [INDENT]
+  local kb p n
+  by_folder "$1" | while IFS=$'\t' read -r kb p n; do
+    [ "$n" = 1 ] || p="$p ($n files)"
+    printf "%s  %8s  %s\n" "${2:-}" "$(echo "$kb" | human)" "$p"
+  done
+}
+
+# What else the packages installed that is still there and not in SKIP (paths, with all inside
+# them) or FILES.
+pkg_leaves() {  # pkg_leaves PKGS SKIP FILES
+  local p
+  [ -n "$1" ] || return 0
+  { pkg_paths file "$1"; pkg_paths app "$1"; for p in $1; do pkg_rest "$p"; done; } | R="$ROOT_REAL" L="$ROOT" SKIP="$2" awk '
+    BEGIN { n = split(ENVIRON["SKIP"], a, "\n") }
+    NR == FNR { F[$0]; next }
+    { p = ENVIRON["R"] $0; if (p in F) next
+      for (i = 1; i <= n; i++) if (a[i] != "" && index(ENVIRON["L"] $0 "/", a[i] "/") == 1) next
+      print p }' <(echo "$3") - | while read -r p; do if [ -e "$p" ] || [ -L "$p" ]; then echo "$p"; fi; done
+}
+
+# The packages of an app: named after its ID, or with the app itself in their record.
+app_pkgs() {  # app_pkgs ID APP
+  { [ -z "$1" ] || pkgutil --pkgs 2>/dev/null | ID="$1" awk '{ l = tolower($0); i = tolower(ENVIRON["ID"]) } l == i || index(l, i ".") == 1' | without_theirs
+    A="${2#"$ROOT"}" awk -F'\t' '$2 == "app" && tolower($3) == tolower(ENVIRON["A"]) { print $1 }' "$PKG_DB"
+  } | sort -u
+}
+# The other packages of its maker, when this is the maker's last app. One of them can be a tool
+# of its own (the AWS CLI next to Kindle), so what they installed is offered, never just taken.
+maker_pkgs() {  # maker_pkgs OWN
+  [ -n "${MAKER:-}" ] || return 0
+  pkgutil --pkgs 2>/dev/null | M="$MAKER" awk 'index(tolower($0), ENVIRON["M"] ".") == 1' | without_theirs | grep -vxF -e "$1"
+}
+offered_pkgs() {  # offered_pkgs OWN
+  local p
+  for p in $(maker_pkgs "$1"); do [ -z "$(pkg_files "$p")" ] || echo "pkg:$p"; done
+}
+
+why_offered() { echo "$1" | awk 'NF { print $0 "\tfrom the same maker, but it may be a tool you still use" }'; }
+
+# Deletes FILES, which the packages installed, then their folders that are now empty and their
+# records. A record stays while something it lists does: it is the only trace of where that came from.
+remove_pkgs() {  # remove_pkgs PKGS FILES
+  local p dirs="" sub
+  if [ -n "$2" ]; then
+    dirs=$(pkg_dirs "$1")
+    echo "  \$ sudo rm -f   ($(plural "$(echo "$2" | grep -c .)" file) listed above)"
+    echo "$2" | tr '\n' '\0' | sudo xargs -0 rm -f -- || echo "  Couldn't delete all of its installer's files."
+    for p in $2; do
+      if [ -e "$p" ] || [ -L "$p" ]; then dirs=""; else log "  deleted  $p"; fi
+    done
+  fi
+  if [ -n "$dirs" ]; then
+    echo "  \$ sudo rmdir   (its folders, where empty)"
+    echo "$dirs" | tr '\n' '\0' | sudo xargs -0 rmdir 2>/dev/null
+    sub=""
+    for p in $(echo "$dirs" | sort); do
+      if [ ! -e "$p" ]; then log "  deleted  $p"; continue; fi
+      case "$p/" in "${sub:-//}"/*) continue ;; esac   # its parent was named already
+      sub="$p"; echo "  Still there, because it holds files its installer didn't put there: $p"
+    done
+  fi
+  for p in $1; do
+    if pkg_remains "$p" "$1"; then echo "  Kept the installer record $p: some of what it lists is still there."
+    else run sudo pkgutil --forget "$p" && log "  forgot   $p"; fi
+  done
+}
+
+# ---- Login items
+# The "Open at Login" list in System Settings, as "path<tab>name" lines. System Events is the
+# only supported way in, and macOS asks once whether the terminal may control it.
+# Fails when it may not. Background items an app registers itself aren't on this list:
+# macOS drops those with the app and gives scripts no way to remove just one.
+open_at_login() {
+  osascript - list <<'EOF' 2>/dev/null
+on run argv
+  set out to ""
+  tell application "System Events"
+    repeat with i from 1 to count of login items
+      set p to ""
+      try
+        set p to path of login item i
+        if p is missing value then set p to ""
+      end try
+      set out to out & p & tab & (name of login item i) & linefeed
+    end repeat
+  end tell
+  return out
+end run
+EOF
+}
+
+LOGIN_HINT="Login items: couldn't check. Allow your terminal to control System Events in System Settings > Privacy & Security > Automation."
+
+# Takes entries ("path<tab>name" lines from open_at_login) off that list. Once its app is gone
+# an entry has only a name.
+remove_logins() {  # remove_logins ENTRIES
+  local p name
+  echo "$1" | grep . | while IFS= read -r p; do
+    name="${p#*$'\t'}"; p="${p%%$'\t'*}"
+    printf '  $ osascript   (take %s off the Open at Login list)\n' "$name"
+    if osascript - remove "$p" "$name" >/dev/null 2>&1 <<'EOF'
+on run argv
+  set hit to false
+  tell application "System Events"
+    repeat with i from (count of login items) to 1 by -1
+      set p to ""
+      try
+        set p to path of login item i
+        if p is missing value then set p to ""
+      end try
+      if (p is "" or p is (item 2 of argv)) and (name of login item i) is (item 3 of argv) then
+        delete login item i
+        set hit to true
+      end if
+    end repeat
+  end tell
+  if not hit then error "not found"
+end run
+EOF
+    then log "  login    $name ($p)"
+    else echo "  Couldn't take it off. Remove it in System Settings > General > Login Items & Extensions."; fi
+  done
+}
+
+# The entries whose app is gone: macOS then gives no path for them. An installed app by that
+# name means the entry just needs time to find it again.
+dead_logins() {  # dead_logins INSTALLED-APPS
+  local all
+  all=$(open_at_login) || { echo "$LOGIN_HINT" >&2; return 0; }
+  echo "$all" | grep $'^\t' | cut -f2- | N="$1" awk '
+    BEGIN { n = split(tolower(ENVIRON["N"]), a, "\n"); for (i = 1; i <= n; i++) { split(a[i], f, "\t"); T[f[2]]; T[f[3]] } }
+    !(tolower($0) in T)' | sort -u
+}
+
+# Removes what the app's packages put outside the Library folders, with their records, then the
+# maker's other records that have nothing left on the Mac. Also clears its saved preferences
+# still held in memory, and its Dock icon.
+forget_app() {  # forget_app ID PKGS FILES
+  local p gone=""
+  remove_pkgs "$2" "$3"
+  for p in $(maker_pkgs "$2"); do pkg_remains "$p" || gone="$gone$p"$'\n'; done
+  remove_pkgs "$gone" ""
   killall cfprefsd 2>/dev/null
+  case "$1" in ''|.*|*[!A-Za-z0-9._-]*) return 0 ;; esac
   dock_forget "$1"
 }
 
@@ -489,6 +796,7 @@ under_sys() { P="$ROOT/Library/" awk -v want="$1" '(index($0, ENVIRON["P"]) == 1
 
 uninstall_app() {
   local app="$1" yes="${2:-0}" dry="${3:-0}" plist="$1/Contents/Info.plist" name id ver alt all items sys p kb running rel sel
+  local pkgs files stay logins jobs offer
   name=$(basename "$app" .app)
   id=$(plist_get "$plist" CFBundleIdentifier)
   ver=$(plist_get "$plist" CFBundleShortVersionString)
@@ -506,12 +814,35 @@ uninstall_app() {
   all=$(app_files "$id" "$name" "$alt" | sort -u)
   sys=$(echo "$all" | under_sys 1)
   items=$(echo "$all" | under_sys 0)
+  load_pkgs
+  pkgs=$(app_pkgs "$id" "$app")
+  files=$(pkg_files "$pkgs" "$(cd -P "$app" && pwd -P)" "$all")
+  stay=$(pkg_leaves "$pkgs" "$app"$'\n'"$all" "$files")
+  jobs=$(find "$app/Contents/Library/LoginItems" "$app/Contents/Library/LaunchAgents" "$app/Contents/Library/LaunchDaemons" -mindepth 1 -maxdepth 1 \( -name "*.app" -o -name "*.plist" \) 2>/dev/null)
 
   echo "$name $ver — will move to Trash:"
   for p in "$app" $items; do printf "  %8s  %s\n" "$(size_kb "$p" | human)" "$p"; done
   if [ -n "$sys" ]; then
     echo "System-wide files — deleted for good, not moved to the Trash (asks for your admin password):"
     for p in $sys; do printf "  %8s  %s\n" "$(size_kb "$p" | human)" "$p"; done
+  fi
+  if [ -n "$files" ]; then
+    echo "Files its installer put elsewhere — deleted for good, not moved to the Trash (asks for your admin password):"
+    print_files "$files"
+  fi
+  if [ -n "$stay" ]; then
+    echo "Its installer also put these on this Mac. They stay, because macOS or something else may need them:"
+    by_folder "$stay" | awk -F'\t' 'NR <= 10 { print "            " $2 ($3 > 1 ? " (" $3 " files)" : "") } END { if (NR > 10) print "            and " NR - 10 " more" }'
+  fi
+  if logins=$(open_at_login); then
+    logins=$(echo "$logins" | A="$app" awk -F'\t' '$1 == ENVIRON["A"] || index($1, ENVIRON["A"] "/") == 1')
+    [ -z "$logins" ] || echo "Login items — taken off the Open at Login list: $(echo "$logins" | cut -f2- | paste -sd , - | sed 's/,/, /g')"
+  else
+    logins=""; echo "$LOGIN_HINT"
+  fi
+  if [ -n "$jobs" ]; then
+    echo "It has background items of its own ($(for p in $jobs; do basename "$p" | sed 's/\.app$//; s/\.plist$//'; done | paste -sd , - | sed 's/,/, /g')). They can't run without the app."
+    echo "  If one is still shown in System Settings > General > Login Items & Extensions, turn it off there: macOS lets no script remove it."
   fi
   [ -z "$MAKER" ] || echo "This is the last app installed from its maker, so everything named $MAKER.* is included."
   echo "Its privacy permissions, installer records and Dock icon are cleared too."
@@ -520,10 +851,11 @@ uninstall_app() {
     echo "  It holds simulators and archived builds. For the part Xcode can rebuild: macsweep clean xcode"
   fi
   if [ "$dry" = 1 ]; then
-    rel=$(related_items "$name" | grep -vxF -e "$all")   # the real run looks after those are gone
+    offer=$(offered_pkgs "$pkgs")
+    rel=$({ related_items "$name" | grep -vxF -e "$all"; echo "$offer"; } | grep .)   # the real run looks after those are gone
     if [ -n "$rel" ]; then
       echo "These have a similar name and may also belong to $name. You would be asked which to remove:"
-      print_items "$rel"
+      print_items "$rel" "$(why_offered "$offer")"
     fi
     echo "(dry run — nothing removed)"; return 0
   fi
@@ -534,7 +866,7 @@ uninstall_app() {
   elif [ "$yes" != 1 ]; then
     confirm "Proceed?" || return 0
   fi
-  stop_jobs "$all"
+  stop_jobs "$all"$'\n'"$jobs"
   if [ -n "$running" ]; then
     force_quit "$app" || { echo "  Couldn't quit $name, so nothing was removed."; return 1; }
   fi
@@ -548,12 +880,14 @@ uninstall_app() {
   fi
   log "$(date '+%Y-%m-%d %H:%M')  uninstall $name $ver ($id)"
   log "  trash    $app"
+  remove_logins "$logins"
   remove_items "$all" "$kb"
-  forget_app "$id"
-  rel=$(related_items "$name")
+  forget_app "$id" "$pkgs" "$files"
+  offer=$(offered_pkgs "$pkgs")
+  rel=$({ related_items "$name"; echo "$offer"; } | grep .)
   if [ -n "$rel" ]; then
     echo "These have a similar name and may also belong to $name:"
-    print_items "$rel"
+    print_items "$rel" "$(why_offered "$offer")"
     if [ "$yes" = 1 ]; then
       echo "They were left in place."
     else
@@ -575,17 +909,20 @@ LOG_FILE="$HOME/Library/Application Support/macsweep/removed.log"
 log() { mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null && echo "$*" >> "$LOG_FILE"; }
 
 # Removes each item its own way and logs what went: home items to the Trash, /Library items
-# deleted with sudo, "pkg:ID" installer records forgotten. START_KB as in trash_items.
+# deleted with sudo, "pkg:ID" what an installer put elsewhere along with its record, and
+# "login:NAME" entries of the Open at Login list. START_KB as in trash_items.
 remove_items() {  # remove_items LIST [START_KB]
-  local home sys p
-  sys=$(echo "$1" | grep -v '^pkg:' | under_sys 1)
-  home=$(echo "$1" | grep -v '^pkg:' | under_sys 0)
+  local home sys p pkgs
+  sys=$(echo "$1" | grep '^/' | under_sys 1)
+  home=$(echo "$1" | grep '^/' | under_sys 0)
+  pkgs=$(echo "$1" | sed -n 's/^pkg://p')
   if [ -n "$home" ] || [ -n "${2:-}" ]; then trash_items "$home" "${2:-0}"; fi
   if [ -n "$sys" ]; then
     # shellcheck disable=SC2086  # one path per line
     run sudo rm -rf -- $sys || echo "  Couldn't delete the system-wide files. They are still in place."
   fi
-  for p in $(echo "$1" | sed -n 's/^pkg://p'); do run sudo pkgutil --forget "$p" && log "  forgot   $p"; done
+  if [ -n "$pkgs" ]; then remove_pkgs "$pkgs" "$(pkg_files "$pkgs")"; fi
+  remove_logins "$(echo "$1" | sed -n $'s/^login:/\t/p')"
   for p in $home; do [ -e "$p" ] || [ -L "$p" ] || log "  trash    $p"; done
   for p in $sys; do [ -e "$p" ] || [ -L "$p" ] || log "  deleted  $p"; done
 }
@@ -730,6 +1067,7 @@ orphans() {  # prints "item<tab>why it is listed"
       prog=$(plist_get "$f" ProgramArguments.0 || plist_get "$f" Program)
       if [ -n "$prog" ] && [ -e "$prog" ]; then continue; fi ;;
     esac
+    case "$f" in pkg:*) if pkg_remains "${f#pkg:}"; then why="its app is gone, but not what its installer put outside Library"; fi ;; esac
     echo "$f"$'\t'"$why"
   done
 }
@@ -745,11 +1083,11 @@ inside_app() {  # inside_app ID, with APPS from installed_apps
 }
 
 # Folders in Applications that no longer hold an app: a maker's folder whose apps are gone, or
-# an app an interrupted uninstall left half removed. iPhone apps keep Info.plist deeper inside;
+# an app an interrupted uninstall left half removed. Utilities is macOS's own. iPhone apps keep Info.plist deeper inside;
 # Chrome and Edge recreate their empty "* Apps.localized" folders.
 dead_app_folders() {  # prints "folder<tab>why", so never a folder with a tab in its name
   local d
-  for d in $(find "$ROOT/Applications" "$HOME/Applications" -mindepth 1 -maxdepth 1 -type d ! -name "*.app" ! -name "*.localized" ! -name $'*\t*' 2>/dev/null); do
+  for d in $(find "$ROOT/Applications" "$HOME/Applications" -mindepth 1 -maxdepth 1 -type d ! -name "*.app" ! -name "*.localized" ! -name Utilities ! -name $'*\t*' 2>/dev/null); do
     [ -n "$(find "$d" \( -name "*.app" -o -type l \) -print -quit 2>/dev/null)" ] || echo "$d"$'\t'"no app left inside"
   done
   for d in $(find "$ROOT/Applications" "$HOME/Applications" -maxdepth 2 -type d -name "*.app" -prune 2>/dev/null | grep -v $'\t'); do
@@ -757,23 +1095,24 @@ dead_app_folders() {  # prints "folder<tab>why", so never a folder with a tab in
   done
 }
 
-# "pkg:ID" for installer records whose files are all gone. Updaters install to temporary
-# places, so orphans still checks the maker. Forgetting a record deletes nothing else.
+# "pkg:ID" for installer records whose files are all gone, and for those whose app is gone while
+# files it put outside the Library folders are not. Updaters install to temporary places, so
+# orphans still checks the maker.
 dead_receipts() {
-  local pkg loc f n
-  for pkg in $(pkgutil --pkgs 2>/dev/null | grep -v '^com\.apple\.'); do
-    loc=$(pkgutil --pkg-info "$pkg" 2>/dev/null | sed -n 's/^location: //p')
-    n=0
-    for f in $(pkgutil --only-files --files "$pkg" 2>/dev/null); do
-      n=1
-      if [ -e "$ROOT/$loc/$f" ] || [ -L "$ROOT/$loc/$f" ]; then n=2; break; fi
-    done
-    if [ "$n" = 1 ]; then echo "pkg:$pkg"; fi
+  local pkg left=""
+  [ -s "$PKG_DB" ] || return 0
+  for pkg in $(cut -f1 "$PKG_DB" | uniq | grep -v '^com\.apple\.'); do
+    if ! pkg_remains "$pkg"; then echo "pkg:$pkg"
+    elif pkg_app_gone "$pkg"; then left="$left$pkg"$'\n'; fi
   done
+  for pkg in $left; do [ -z "$(pkg_files "$pkg" "" "" "$left")" ] || echo "pkg:$pkg"; done
 }
 
-# "item<tab>why it is listed" for every leftover.
-leftovers_why() { dead_app_folders; orphans; }
+# "item<tab>why it is listed" for every leftover. Needs load_pkgs first.
+leftovers_why() {
+  dead_app_folders; orphans
+  dead_logins "$(installed_apps)" | awk '{ print "login:" $0 "\topens at login, but its app is gone" }'
+}
 
 # A leftover changed within this many days may still be in use (an app run from elsewhere,
 # a sync job), so it is marked and only removed when picked or named.
@@ -781,29 +1120,42 @@ RECENT_DAYS="${MACSWEEP_RECENT_DAYS:-30}"
 
 # Date of the newest change to a path or anything inside it.
 changed() { find "$1" -exec stat -f %Sm -t %Y-%m-%d {} + 2>/dev/null | sort | tail -1; }
+# The same for a list of installed files. An installer keeps the date each file was made, so
+# this goes by when the file was put here or last touched.
+placed() { [ -z "$1" ] || echo "$1" | tr '\n' '\0' | xargs -0 stat -f %Sc -t %Y-%m-%d 2>/dev/null | sort | tail -1; }
 
 # Those of the listed items that changed within RECENT_DAYS.
 recent() {
-  local p cut
+  local p cut d set
   cut=$(date -v-"$RECENT_DAYS"d +%Y-%m-%d)
+  set=$(echo "$1" | sed -n 's/^pkg://p')
   for p in $1; do
-    case "$p" in pkg:*) continue ;; esac
-    if [ "$(changed "$p")" \> "$cut" ]; then echo "$p"; fi
+    case "$p" in
+      login:*) continue ;;
+      pkg:*) d=$(placed "$(pkg_files "${p#pkg:}" "" "" "$set")") ;;
+      *) d=$(changed "$p") ;;
+    esac
+    if [ "$d" \> "$cut" ]; then echo "$p"; fi
   done
 }
 
 # Numbered list with size and date of last change, * on recent ones. WHY adds each item's reason.
 print_items() {  # print_items LIST [WHY: "item<tab>reason" lines]
-  local i=0 p d m cut why
+  local i=0 p d m cut why files set
+  set=$(echo "$1" | sed -n 's/^pkg://p')
   cut=$(date -v-"$RECENT_DAYS"d +%Y-%m-%d)
   for p in $1; do
-    i=$((i + 1))
+    i=$((i + 1)); files=""
     case "$p" in
-      pkg:*) printf "  %3s. %8s  %11s  installer record %s\n" "$i" "" "" "${p#pkg:}" ;;
+      login:*) printf "  %3s. %8s  %11s  login item %s\n" "$i" "" "" "${p#login:}" ;;
+      pkg:*) files=$(pkg_files "${p#pkg:}" "" "" "$set")
+         d=$(placed "$files"); m=" "; if [ "$d" \> "$cut" ]; then m="*"; fi
+         printf "  %3s. %8s  %10s%s  installer record %s%s\n" "$i" "" "$d" "$m" "${p#pkg:}" "${files:+, and these files it lists:}" ;;
       *) d=$(changed "$p"); m=" "; if [ "$d" \> "$cut" ]; then m="*"; fi
          printf "  %3s. %8s  %10s%s  %s\n" "$i" "$(size_kb "$p" | human)" "$d" "$m" "$p" ;;
     esac
     why=$(echo "${2:-}" | P="$p" awk -F'\t' '$1 == ENVIRON["P"] { print $2; exit }')
+    [ -z "$files" ] || print_files "$files" "                          "
     [ -z "$why" ] || printf "  %26s  %s\n" "" "$why"
   done
 }
@@ -811,7 +1163,7 @@ print_items() {  # print_items LIST [WHY: "item<tab>reason" lines]
 # Says which of the listed items skip the Trash.
 for_good_note() {
   if [ -n "$(echo "$1" | under_sys 1)$(echo "$1" | grep '^pkg:')" ]; then
-    echo "Items in /Library and installer records are removed for good and ask for your admin password."
+    echo "Items in /Library and installer records, with the files they list here, are removed for good and ask for your admin password."
     echo "Everything else goes to the Trash."
   fi
 }
@@ -822,6 +1174,7 @@ cmd_leftovers() {
     case "$1" in -y|--yes) yes=1 ;; -*) die "unknown option: $1" ;; *) name="$1" ;; esac
     shift
   done
+  load_pkgs
   why=$(leftovers_why)
   # NAME is matched against the item's own name, not the folders above it.
   [ -z "$name" ] || why=$(echo "$why" | N="$name" awk -F'\t' '{ n = split($1, a, "/") } index(tolower(a[n]), tolower(ENVIRON["N"]))')
@@ -1618,7 +1971,7 @@ menu_leftovers() {
   while :; do
     if [ "$scan" = 1 ]; then
       echo; echo "  Looking for leftovers of removed apps..."
-      why=$(leftovers_why); items=$(echo "$why" | cut -f1); new=$(recent "$items")
+      load_pkgs; why=$(leftovers_why); items=$(echo "$why" | cut -f1); new=$(recent "$items")
     fi
     [ -n "$items" ] || { say_back "  No leftovers of removed apps found."; return; }
     print_items "$items" "$why"
@@ -2050,6 +2403,7 @@ recommendations() {
   [ "$n" -lt 20 ] || n="20 or more"
   [ "$n" = 0 ] || printf "big\tLook over %s bigger than %s in your home folder\n" "$(plural "$n" file)" "$(echo $((BIG_MB * 1024)) | human)"
   echo "  Leftovers of removed apps..." >&2
+  load_pkgs
   n=$(leftovers_why | grep -c .)
   [ "$n" = 0 ] || printf "leftovers\tRemove %s of apps that are no longer installed\n" "$(plural "$n" leftover)"
   echo "  Updates..." >&2
@@ -2133,6 +2487,8 @@ menu_main() {
 
 [ -n "${HOME:-}" ] && [ "$HOME" != "/" ] || die "HOME is not set"
 HOME_REAL=$(cd "$HOME" && pwd -P) || die "can't resolve HOME"
+ROOT_REAL=$(cd "${ROOT:-/}" 2>/dev/null && pwd -P) || ROOT_REAL="$ROOT"
+ROOT_REAL="${ROOT_REAL%/}"
 
 # Bare macsweep opens the menu at a terminal and scans when scripted.
 if [ $# -eq 0 ] && [ -t 0 ]; then cmd=menu; else cmd="${1:-scan}"; fi
