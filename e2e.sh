@@ -34,6 +34,8 @@ build() {
 put() {
   sudo installer -pkg "$w/dummy.pkg" -target / >/dev/null; sudo installer -pkg "$w/tool.pkg" -target / >/dev/null
   [ -d "/Applications/Mse Dummy.app" ] && [ -f /opt/msedummy/bin/daemon ] || fail "test package didn't install"
+  # Finder asks for a password, in a window, before it bins an app that root owns. Nobody can type it here.
+  sudo chown -R "$(id -un)" "/Applications/Mse Dummy.app"
   sudo launchctl bootstrap system /Library/LaunchDaemons/com.mse2e.dummy.helper.plist
   osascript -e 'tell application "System Events" to make login item at end with properties {path:"/Applications/Mse Dummy.app", hidden:false}' >/dev/null
 }
