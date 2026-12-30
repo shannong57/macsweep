@@ -121,7 +121,15 @@ shift
 for f in "$@"; do case "$f" in *Stuck*|*Jammed*|*Xcode.app) exit 1 ;; esac; mv "$f" "$trashed/$(basename "$f")-$RANDOM"; done
 S
 chmod +x "$MACSWEEP_ROOT/usr/bin/trash"
-stub osascript 'case "$2" in *Stuck*|*Jammed*) exit 1 ;; esac; mv "$2" "$trashed/$(basename "$2")-$RANDOM"'
+# The Open at Login list is a file of "path<tab>name" lines. Like System Events, it gives no path once an app is gone.
+export LOGIN_LIST="$root/logins"; : > "$LOGIN_LIST"
+stub osascript 'case "$2" in
+  list) [ -z "${NO_EVENTS:-}" ] || exit 1
+    awk -F"\t" "{ print (system(\"test -e \\\"\" \$1 \"\\\"\") == 0 ? \$1 : \"\") \"\t\" \$2 }" "$LOGIN_LIST"; echo ;;
+  remove) awk -F"\t" -v n="$4" "\$2 != n" "$LOGIN_LIST" > "$LOGIN_LIST.new"; mv "$LOGIN_LIST.new" "$LOGIN_LIST" ;;
+  *Stuck*|*Jammed*) exit 1 ;;
+  *) mv "$2" "$trashed/$(basename "$2")-$RANDOM" ;;
+esac'
 export PATH="$root/bin:$PATH"
 
 app() {  # app DIR NAME ID SIZE
@@ -177,7 +185,7 @@ out=$("$ms" uninstall "Fake App" --dry-run </dev/null)
 echo "$out" | grep -q "nothing removed" || fail "uninstall dry run: $out"
 [ "$(echo "$out" | grep -c "Caches/com.fake.app$")" = 1 ] || fail "uninstall dry run lists an item twice: $out"
 [ -d "$A/Fake App.app" ] && [ -f "$L/Caches/com.fake.app/data" ] || fail "uninstall dry run removed something"
-grep -q "^sudo\|^tccutil\|^launchctl\|^killall\|^osascript" "$calls" && fail "uninstall dry run ran a command: $(cat "$calls")"
+grep -q "^sudo\|^tccutil\|^launchctl\|^killall\|^osascript - [^l]" "$calls" && fail "uninstall dry run ran a command: $(cat "$calls")"
 menu "4\n1\n99\n0\nabc\nb\nb\nq\n" >/dev/null
 menu "4\n1\n$(anum "Fake App")\nn\nb\nb\nq\n" >/dev/null
 [ -d "$A/Fake App.app" ] || fail "uninstalled after declining"
@@ -272,7 +280,7 @@ mk "$L/Developer/Xcode/Archives/keep"
 : > "$calls"
 out=$("$ms" uninstall xcode --yes)
 [ ! -e "$A/Xcode.app" ] || fail "Xcode not removed: $out"
-grep -q "osascript" "$calls" || fail "Finder not tried after trash refused"
+grep -q "osascript - .*Xcode" "$calls" || fail "Finder not tried after trash refused"
 [ ! -e "$L/Preferences/com.apple.dt.Xcode.plist" ] || fail "Xcode leftover kept"
 [ -f "$L/Developer/Xcode/Archives/keep" ] || fail "removed archived builds"
 echo "$out" | grep -q "Library/Developer" || fail "Developer folder not mentioned: $out"
@@ -457,6 +465,141 @@ done
 rm -rf "$L/Fonts" "$L/Mail" "$L/RobloxExtras" "$L/Rob" "$L/com.apple.Roblox" "$L/Fake" "$L/Jobco" "$L/LaunchAgents/com.jobco.agent.plist" \
        "$L/Application Support/Fake" "$L/Caches/com.fake.updater" "$R/com.fake.updater.sfl4" "$HOME/bin/gonejob"
 printf '#!/bin/sh\nexit 2\n' > "$root/bin/mdfind"
+
+# What an installer put outside the Library folders. Each package is a file: its location, then
+# its paths, folders ending in a slash.
+P="${MACSWEEP_ROOT:?}"; mkdir -p "$root/pkgs"; export PKG_DIR="$root/pkgs"
+stub pkgutil 'case "$1" in
+  --pkgs) ls "$PKG_DIR" ;;
+  --pkg-info) echo "location: $(head -n 1 "$PKG_DIR/$2")" ;;
+  --only-files) tail -n +2 "$PKG_DIR/$3" | grep -v "/\$" ;;
+  --only-dirs) tail -n +2 "$PKG_DIR/$3" | sed -n "s|/\$||p" ;;
+  --forget) rm "${PKG_DIR:?}/$2" ;;
+esac; exit 0'
+pkg() {  # pkg ID LOCATION PATHS: records a package and puts its files there, except those in an app
+  local f
+  printf '%s\n%s\n' "$2" "$3" > "$PKG_DIR/$1"
+  while read -r f; do case "$f" in *.app/*|"") ;; */) mkdir -p "$P/$2/$f" ;; *) mk "$P/$2/$f" 10 ;; esac; done <<< "$3"
+}
+acme() {  # an app, its installer record, and things next to its files that must survive it
+  app "$A" Acme com.acme.app 9000
+  pkg com.acme.app.pkg "" "Applications/Acme.app/Contents/Info.plist
+Library/LaunchDaemons/com.acme.app.helper.plist
+Library/Acme Shared/thing
+usr/local/
+usr/local/bin/
+usr/local/bin/acme
+usr/local/bin/both
+usr/local/share/man/man1/acme.1
+usr/local/lib/acme/
+usr/local/lib/acme/lib one.dylib
+usr/local/lib/acme/deep/
+usr/local/lib/acme/deep/two
+opt/acme/
+opt/acme/bin/
+opt/acme/bin/helper"
+  # On the record too, but each is something else by now, or needs setting up by hand.
+  printf '%s\n' usr/local/bin/acme-link usr/local/bin/acme-other usr/local/bin/brewed usr/local/moved/three etc/paths.d/acme etc/hosts >> "$PKG_DIR/com.acme.app.pkg"
+  echo "Program=$P/opt/acme/bin/helper" > "$SL/LaunchDaemons/com.acme.app.helper.plist"
+  ln -sfn "$A/Acme.app/Contents/Info.plist" "$P/usr/local/bin/acme-link"      # into the app itself: goes
+  ln -sfn "$A/Stuck.app/Contents/Info.plist" "$P/usr/local/bin/acme-other"    # now another app's
+  mk "$P/usr/local/Cellar/acme/1/bin/brewed" 10; ln -sfn ../Cellar/acme/1/bin/brewed "$P/usr/local/bin/brewed"   # now Homebrew's
+  mk "$outside/moved/three" 10; ln -sfn "$outside/moved" "$P/usr/local/moved" # its folder is a link out of there
+  mk "$P/private/etc/paths.d/acme" 10; mk "$P/private/etc/hosts" 10           # hosts: macOS's own, overwritten
+  mk "$P/usr/local/bin/mine" 10; mk "$P/opt/acme/bin/mydata" 10               # on nobody's record
+  pkg com.elsewhere.tool usr/local "bin/both
+bin/elsewhere"
+}
+acme_kept() {
+  local p
+  for p in "$P/usr/local/bin/acme-other" "$P/usr/local/bin/brewed" "$P/usr/local/Cellar/acme/1/bin/brewed" "$P/usr/local/bin/both" "$P/usr/local/bin/elsewhere" \
+           "$P/usr/local/bin/mine" "$P/opt/acme/bin/mydata" "$P/private/etc/hosts" "$outside/moved/three" "$SL/Acme Shared/thing" "$P/usr/local/share/man/man1"; do
+    [ -e "$p" ] || [ -L "$p" ] || fail "$1 took something it should keep: $p ($out)"
+  done
+}
+acme_files="$P/usr/local/bin/acme
+$P/usr/local/bin/acme-link
+$P/usr/local/share/man/man1/acme.1
+$P/usr/local/lib/acme/lib one.dylib
+$P/usr/local/lib/acme/deep/two
+$P/opt/acme/bin/helper
+$P/private/etc/paths.d/acme"
+acme_gone() {
+  local p
+  while IFS= read -r p; do [ ! -e "$p" ] && [ ! -L "$p" ] || fail "$1 left the installer's file: $p ($out)"; done <<< "$acme_files"
+}
+acme
+printf '%s\tAcme\n%s\tStuck\n' "$A/Acme.app" "$A/Stuck.app" > "$LOGIN_LIST"
+mkdir -p "$A/Acme.app/Contents/Library/LoginItems/Acme Helper.app"
+out=$("$ms" uninstall Acme --dry-run)
+elsewhere=$(echo "$out" | sed -n '/installer put elsewhere/,/also put these/p')
+for p in /usr/local/bin/acme /usr/local/bin/acme-link /usr/local/share/man/man1/acme.1 /private/etc/paths.d/acme /opt/acme/bin/helper "/usr/local/lib/acme (2 files)"; do
+  echo "$elsewhere" | grep -q "$p\$" || fail "installer's file not listed: $p ($out)"
+done
+echo "$elsewhere" | grep -q "acme-other\|both\|brewed\|hosts\|three\|mine\|mydata" && fail "would take a file that isn't only the installer's: $out"
+echo "$out" | sed -n '/also put these/,$p' | grep -q "/private/etc/hosts" || fail "no word on the installer's files that stay: $out"
+echo "$out" | grep -q "Open at Login list: Acme$" || fail "login item not listed: $out"
+echo "$out" | grep -q "background items of its own (Acme Helper)" || fail "app's own background items not mentioned: $out"
+NO_EVENTS=1 "$ms" uninstall Acme --dry-run | grep -q "Login items: couldn't check" || fail "unreadable login items read as none"
+while IFS= read -r p; do [ -e "$p" ] || fail "dry run removed $p"; done <<< "$acme_files"
+[ "$(grep -c . "$LOGIN_LIST")" = 2 ] && [ -f "$PKG_DIR/com.acme.app.pkg" ] || fail "dry run changed the login items or records"
+out=$("$ms" uninstall Acme --yes)
+acme_gone uninstall; acme_kept uninstall
+grep -q "deleted  .*/usr/local/lib/acme/lib one.dylib$" "$log" || fail "installer's file not logged: $(cat "$log")"
+[ ! -e "$P/usr/local/lib/acme" ] && [ -d "$P/usr/local/lib" ] && [ -d "$P/usr/local/bin" ] || fail "wrong folders removed: $out"
+echo "$out" | grep -q "didn't put there: .*/opt/acme$" || fail "no word on a folder that isn't empty: $out"
+[ "$(cut -f2 "$LOGIN_LIST")" = Stuck ] || fail "wrong login items left: $(cat "$LOGIN_LIST")"
+grep -q "login    Acme" "$log" || fail "login item not logged"
+echo "$out" | grep -q "Kept the installer record com.acme.app.pkg" && [ -f "$PKG_DIR/com.acme.app.pkg" ] || fail "record dropped while files on it remain: $out"
+
+# The same when the app was thrown away by hand. While a startup job still runs one of the files, all of them stay.
+acme; rm -rf "${A:?}/Acme.app"; printf '%s\tAcme\n%s\tStuck\n' "$A/Acme.app" "$A/Stuck.app" > "$LOGIN_LIST"
+out=$("$ms" leftovers </dev/null 2>&1 || true)
+echo "$out" | grep -q "com.acme.app.pkg" && fail "listed files a startup job still runs: $out"
+rm "$SL/LaunchDaemons/com.acme.app.helper.plist"
+# Tools without an app (Go, the AWS CLI) are never leftovers, nor is a package with one of its apps still there.
+pkg org.golang.go usr/local "go/
+go/bin/
+go/bin/go"
+pkg com.suite.pkg "" "Applications/Suite One.app/x
+Applications/Suite Two.app/x
+usr/local/bin/suite"
+app "$A" "Suite Two" net.suitetwo.app 100
+out=$("$ms" leftovers </dev/null 2>&1 || true)
+echo "$out" | grep -q "installer record com.acme.app.pkg, and these files" || fail "leftovers misses what a gone app's installer put elsewhere: $out"
+echo "$out" | grep -q "/usr/local/lib/acme (2 files)" || fail "leftovers doesn't show those files: $out"
+echo "$out" | grep -q "org.golang.go\|com.suite.pkg\|com.elsewhere.tool\|/both\|login item Stuck" && fail "leftovers lists something in use: $out"
+echo "$out" | grep -q "login item Acme$" || fail "leftovers misses the login item of a gone app: $out"
+out=$("$ms" leftovers acme.app.pkg --yes)
+[ "$(grep -c . "$LOGIN_LIST")" = 2 ] || fail "name filter took a login item it did not match"
+acme_gone leftovers; acme_kept leftovers
+"$ms" leftovers --yes >/dev/null
+[ "$(cut -f2 "$LOGIN_LIST")" = Stuck ] || fail "leftovers kept the login item of a gone app: $(cat "$LOGIN_LIST")"
+[ -f "$P/usr/local/go/bin/go" ] && [ -f "$P/usr/local/bin/suite" ] && [ -f "$PKG_DIR/org.golang.go" ] || fail "leftovers took a tool still in use"
+
+# Removing a maker's last app offers its other packages, since one may be a tool of its own. What a suite's
+# package installed stays while another of its apps does.
+app "$A" Reader com.bigco.reader 100; app "$A" "Suite One" net.suiteone.app 100
+pkg com.bigco.cli usr/local "bigco/
+bigco/cli"
+pkg com.bigco.gone usr/local "bigco/never"; rm "$P/usr/local/bigco/never"
+out=$("$ms" uninstall Reader --yes)
+echo "$out" | grep -q "installer record com.bigco.cli, and these files" || fail "maker's other package not offered: $out"
+[ -f "$P/usr/local/bigco/cli" ] && [ -f "$PKG_DIR/com.bigco.cli" ] || fail "--yes took a maker's other tool: $out"
+[ ! -e "$PKG_DIR/com.bigco.gone" ] || fail "maker's empty record kept: $out"
+app "$A" Reader com.bigco.reader 100
+menu "4\n1\n$(anum Reader)\ny\n1\nb\nb\nq\n" >/dev/null
+[ ! -e "$P/usr/local/bigco" ] && [ ! -e "$PKG_DIR/com.bigco.cli" ] || fail "picked package not removed"
+"$ms" uninstall "Suite One" --yes >/dev/null
+[ -f "$P/usr/local/bin/suite" ] && [ -f "$PKG_DIR/com.suite.pkg" ] || fail "took a suite's file while its other app is there"
+
+# Refused admin rights: the files stay, and so does the record that lists them.
+acme; stub sudo 'exit 1'
+out=$("$ms" uninstall Acme --yes)
+[ -f "$P/usr/local/bin/acme" ] && [ -f "$PKG_DIR/com.acme.app.pkg" ] || fail "record lost though its files are still there: $out"
+echo "$out" | grep -q "Couldn't delete all of its installer's files" || fail "refused admin rights not reported: $out"
+stub sudo '"$@"'; stub pkgutil; : > "$LOGIN_LIST"; rm "$SL/LaunchDaemons/com.acme.app.helper.plist"
+rm -rf "${root:?}/pkgs" "${root:?}/sys/usr/local" "${root:?}/sys/opt" "${root:?}/sys/private" "${root:?}/sys/Library/Acme Shared" "${root:?}/sys/Applications/Suite Two.app"
 
 stub brew '[ "$1" = outdated ] && echo "git (2.1) < 2.2"'
 stub softwareupdate 'printf "Software Update found:\n* Label: macOS 99.1\n\tTitle: macOS\n"'
