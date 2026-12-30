@@ -544,7 +544,7 @@ pkg_files() {  # pkg_files PKGS [APP] [GOING] [SET]
 }
 
 # Folders that belong to everyone, as a pattern: never removed, and never named as a package's own.
-SHARED='^(|/usr|/usr/local|/opt|/private|/private/(etc|var|tmp)|/private/etc/([^/]+[.]d|resolver)|/Users|/Users/Shared|/Library|/Library/[^/]+|/Applications|/Applications/Utilities)$'
+SHARED='^$|^(/usr|/usr/local|/opt|/private|/private/(etc|var|tmp)|/private/etc/([^/]+[.]d|resolver)|/Users|/Users/Shared|/Library|/Library/[^/]+|/Applications|/Applications/Utilities)$'
 SHARED="$SHARED"'|^/usr/local/(bin|sbin|lib|libexec|include|share|etc|var|opt|man|src|doc|info|Frameworks)$'
 SHARED="$SHARED"'|^/usr/local/(share/)?man/[^/]+$|^/usr/local/(share|lib|etc|var)/(man|doc|info|locale|zsh|fish|bash-completion|bash_completion[.]d|pkgconfig|cmake|applications|icons|aclocal|log|run|cache|db|lib|python[0-9.]*)$'
 SHARED="$SHARED"'|^/usr/local/share/(zsh/site-functions|bash-completion/completions|fish/[^/]+|icons/hicolor(/.*)?|locale/.*)$'
