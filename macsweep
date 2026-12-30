@@ -413,35 +413,43 @@ dock_forget() {  # dock_forget ID
 }
 
 # ---- What installers put on the Mac, from the records macOS keeps of them
-# Every record read once into a file (they can run to 100,000 lines), as
-# "package<tab>kind<tab>path". Kinds: file and dir in the places below, app (a whole app, one
-# line), file for the rest, and odd for a name that can't be handled. Paths leave out ROOT.
-# Call it where the list is made, not in a $(...): a subshell's file is gone when it ends.
+# What one package's record lists, as "package<tab>kind<tab>path" lines. Kinds: file and dir for
+# the places in OUTSIDE, app for a whole app elsewhere, rest for any other file, and odd for a
+# name that can't be handled. Paths leave out ROOT. With "first", one line stands for all the rest.
+pkg_list() {  # pkg_list PKG all|first
+  local loc kind
+  loc=$(pkgutil --pkg-info "$1" 2>/dev/null | sed -n 's/^location: //p')
+  for kind in file dir; do
+    pkgutil "--only-${kind}s" --files "$1" 2>/dev/null | PKG="$1" LOC="$loc" awk -v kind="$kind" -v show="$2" '
+      { p = "/" ENVIRON["LOC"] "/" $0; gsub(/\/(\.?\/)+/, "/", p); sub(/^\/(etc|var|tmp)\//, "/private&", p); k = kind
+        if (!match(p, /^\/(usr\/local|opt|private\/etc)\//)) {   # Apple only matters where it shares a folder with others
+          if (kind == "dir" || index(ENVIRON["PKG"], "com.apple.") == 1) next
+          k = "rest"
+          if (match(p, /\.app\//)) { p = substr(p, 1, RSTART + 3); k = "app"; if (p == app) next; app = p } }
+        if (p ~ /\/\.\.(\/|$)/ || index(p, "\t")) { p = "?"; k = "odd" }
+        if (k == "rest" && show == "first" && rest++) next
+        if (k == "app" && p in seen) next
+        seen[k == "app" ? p : ""]; print ENVIRON["PKG"] "\t" k "\t" p }'
+  done
+}
+# Every record read once into a file. Call it where the list is made, not in a $(...): a
+# subshell's file is gone when it ends. The rest is left out (see pkg_list): one package can
+# list 100,000 files, and few are ever looked at.
 PKG_DB=""
 load_pkgs() {
-  local pkg loc kind
+  local pkg
   if [ -z "$PKG_DB" ]; then
     PKG_DB=$(mktemp) || die "can't make a temporary file"
     trap 'rm -f "$PKG_DB"' EXIT
   fi
-  for pkg in $(pkgutil --pkgs 2>/dev/null); do
-    loc=$(pkgutil --pkg-info "$pkg" 2>/dev/null | sed -n 's/^location: //p')
-    for kind in file dir; do
-      pkgutil "--only-${kind}s" --files "$pkg" 2>/dev/null | PKG="$pkg" LOC="$loc" awk -v kind="$kind" '
-        { p = "/" ENVIRON["LOC"] "/" $0; gsub(/\/(\.?\/)+/, "/", p); sub(/^\/(etc|var|tmp)\//, "/private&", p); k = kind
-          if (!match(p, /^\/(usr\/local|opt|private\/etc)\//)) {   # Apple only matters where it shares a folder with others
-            if (kind == "dir" || index(ENVIRON["PKG"], "com.apple.") == 1) next
-            if (match(p, /\.app\//)) { p = substr(p, 1, RSTART + 3); k = "app" } }
-          if (p ~ /\/\.\.(\/|$)/ || index(p, "\t")) { p = "?"; k = "odd" }
-          if (!(p in seen)) { seen[p]; print ENVIRON["PKG"] "\t" k "\t" p } }'
-    done
-  done > "$PKG_DB"
+  for pkg in $(pkgutil --pkgs 2>/dev/null); do pkg_list "$pkg" first; done > "$PKG_DB"
 }
 
 pkg_paths() {  # pkg_paths KIND PKGS
   [ -n "$PKG_DB" ] || return 0
   W="$2" awk -F'\t' -v k="$1" 'BEGIN { n = split(ENVIRON["W"], a, "\n"); for (i = 1; i <= n; i++) P[a[i]] } $2 == k && ($1 in P) { print $3 }' "$PKG_DB" | sort -u
 }
+pkg_rest() { pkg_list "$1" all | awk -F'\t' '$2 == "rest" { print $3 }'; }   # pkg_rest PKG
 
 # Whether a path exists, or sits in a folder we may not look into.
 there() {
@@ -451,13 +459,15 @@ there() {
   [ -n "$d" ] && [ ! -x "$d" ]
 }
 
-# Whether anything a package installed is still on the Mac.
-pkg_remains() {  # pkg_remains PKG
+# Whether anything a package installed is still on the Mac. With SET, files that a package outside
+# it also lists don't count: that package's record covers them.
+pkg_remains() {  # pkg_remains PKG [SET]
   local p
   [ -z "$(pkg_paths odd "$1")" ] || return 0
-  for p in $(pkg_paths app "$1"; pkg_paths file "$1"); do
+  for p in $(pkg_paths app "$1"; pkg_paths rest "$1"; pkg_paths file "$1" | if [ -n "${2:-}" ]; then not_theirs file "$2"; else cat; fi); do
     if there "$ROOT_REAL$p"; then return 0; fi
   done
+  while read -r p; do if there "$ROOT_REAL$p"; then return 0; fi; done < <(pkg_rest "$1")
   return 1
 }
 
@@ -581,7 +591,7 @@ print_files() {  # print_files FILES [INDENT]
 pkg_leaves() {  # pkg_leaves PKGS SKIP FILES
   local p
   [ -n "$1" ] || return 0
-  { pkg_paths file "$1"; pkg_paths app "$1"; } | R="$ROOT_REAL" L="$ROOT" SKIP="$2" awk '
+  { pkg_paths file "$1"; pkg_paths app "$1"; for p in $1; do pkg_rest "$p"; done; } | R="$ROOT_REAL" L="$ROOT" SKIP="$2" awk '
     BEGIN { n = split(ENVIRON["SKIP"], a, "\n") }
     NR == FNR { F[$0]; next }
     { p = ENVIRON["R"] $0; if (p in F) next
@@ -631,7 +641,7 @@ remove_pkgs() {  # remove_pkgs PKGS FILES
     done
   fi
   for p in $1; do
-    if pkg_remains "$p"; then echo "  Kept the installer record $p: some of what it lists is still there."
+    if pkg_remains "$p" "$1"; then echo "  Kept the installer record $p: some of what it lists is still there."
     else run sudo pkgutil --forget "$p" && log "  forgot   $p"; fi
   done
 }
@@ -1072,11 +1082,11 @@ inside_app() {  # inside_app ID, with APPS from installed_apps
 }
 
 # Folders in Applications that no longer hold an app: a maker's folder whose apps are gone, or
-# an app an interrupted uninstall left half removed. iPhone apps keep Info.plist deeper inside;
+# an app an interrupted uninstall left half removed. Utilities is macOS's own. iPhone apps keep Info.plist deeper inside;
 # Chrome and Edge recreate their empty "* Apps.localized" folders.
 dead_app_folders() {  # prints "folder<tab>why", so never a folder with a tab in its name
   local d
-  for d in $(find "$ROOT/Applications" "$HOME/Applications" -mindepth 1 -maxdepth 1 -type d ! -name "*.app" ! -name "*.localized" ! -name $'*\t*' 2>/dev/null); do
+  for d in $(find "$ROOT/Applications" "$HOME/Applications" -mindepth 1 -maxdepth 1 -type d ! -name "*.app" ! -name "*.localized" ! -name Utilities ! -name $'*\t*' 2>/dev/null); do
     [ -n "$(find "$d" \( -name "*.app" -o -type l \) -print -quit 2>/dev/null)" ] || echo "$d"$'\t'"no app left inside"
   done
   for d in $(find "$ROOT/Applications" "$HOME/Applications" -maxdepth 2 -type d -name "*.app" -prune 2>/dev/null | grep -v $'\t'); do

@@ -333,6 +333,7 @@ echo "ProgramArguments.0=$HOME/bin/missing" > "$L/LaunchAgents/com.gone.dead.pli
 mk "$A/Gone Vendor/readme"
 mkdir -p "$A/Vendor Links"; ln -s "$A/Stuck.app" "$A/Vendor Links/Stuck"
 mk "$A/Half.app/Contents/Resources/x"
+mkdir -p "$A/Utilities"                                # macOS's own, often empty
 mk "$A/Phone.app/Wrapper/Phone.app/Info.plist"
 mkdir -p "$HOME/Applications/Chrome Apps.localized"
 gone="$A/Gone Vendor
@@ -358,6 +359,7 @@ kept_left() {
            "$L/Group Containers/group.com.fake.family"; do
     [ -e "$p" ] || [ -L "$p" ] || fail "$1: $p"
   done
+  [ -d "$A/Utilities" ] || fail "$1: Utilities"
 }
 out=$("$ms" leftovers </dev/null 2>&1 || true)
 for p in $gone; do echo "$out" | grep -qF "$p" || fail "leftover not listed: $p ($out)"; done
@@ -592,6 +594,13 @@ menu "4\n1\n$(anum Reader)\ny\n1\nb\nb\nq\n" >/dev/null
 [ ! -e "$P/usr/local/bigco" ] && [ ! -e "$PKG_DIR/com.bigco.cli" ] || fail "picked package not removed"
 "$ms" uninstall "Suite One" --yes >/dev/null
 [ -f "$P/usr/local/bin/suite" ] && [ -f "$PKG_DIR/com.suite.pkg" ] || fail "took a suite's file while its other app is there"
+
+# A record whose only file left is another package's too is of no more use.
+app "$A" "Pair App" com.pair.app 100
+pkg com.pair.app.pkg "" "usr/local/bin/both
+usr/local/bin/pair"
+"$ms" uninstall "Pair App" --yes >/dev/null
+[ ! -e "$P/usr/local/bin/pair" ] && [ -f "$P/usr/local/bin/both" ] && [ ! -e "$PKG_DIR/com.pair.app.pkg" ] || fail "shared file taken, or a record kept only for it"
 
 # Refused admin rights: the files stay, and so does the record that lists them.
 acme; stub sudo 'exit 1'
