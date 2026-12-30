@@ -73,7 +73,7 @@ echo "== leftovers, after the app went to the Trash by hand"; put
 rm -rf ~/.Trash/"Mse Dummy"*; sudo mv "/Applications/Mse Dummy.app" ~/.Trash/
 export MACSWEEP_RECENT_DAYS=0
 time "$ms" leftovers </dev/null 2>&1 | tee "$w/out" || true
-grep -q "com.mse2e.dummy.pkg" "$w/out" && fail "listed files the helper's startup job still runs"
+grep -q "com.mse2e.dummy.pkg\|LaunchDaemons/com.mse2e" "$w/out" && fail "listed files the helper's startup job still runs"
 grep -q "/Applications/Utilities\|org.msother.tool\|com.amazon.aws\|org.python\|powershell" "$w/out" && fail "listed an installed tool"
 sudo launchctl bootout system/com.mse2e.dummy.helper; sudo rm /Library/LaunchDaemons/com.mse2e.dummy.helper.plist
 "$ms" leftovers "dummy" --yes; gone leftovers

@@ -281,7 +281,8 @@ cmd_big() {
     | while IFS=$'\t' read -r kb f; do printf "  %8s  %s\n" "$(echo "$kb" | human)" "$f"; done
 }
 
-plist_get() { plutil -extract "$2" raw -o - "$1" 2>/dev/null; }
+# Nothing when the key isn't there: macOS 15 prints that error where the value would go.
+plist_get() { local v; v=$(plutil -extract "$2" raw -o - "$1" 2>/dev/null) && echo "$v"; }
 
 # "KB<tab>path" per app, by name whatever its case. Apple's own apps are left out, except Xcode
 # and macOS installers.
@@ -467,7 +468,7 @@ pkg_remains() {  # pkg_remains PKG [SET]
   for p in $(pkg_paths app "$1"; pkg_paths rest "$1"; pkg_paths file "$1" | if [ -n "${2:-}" ]; then not_theirs file "$2"; else cat; fi); do
     if there "$ROOT_REAL$p"; then return 0; fi
   done
-  while read -r p; do if there "$ROOT_REAL$p"; then return 0; fi; done < <(pkg_rest "$1")
+  while read -r p; do if there "$ROOT_REAL$p"; then return 0; fi; done < <(pkg_rest "$1" 2>/dev/null)
   return 1
 }
 

@@ -112,7 +112,7 @@ export MACSWEEP_ROOT="$root/sys"
 calls="$root/calls"; : > "$calls"; export calls
 mkdir -p "$root/bin" "$root/trashed" "$MACSWEEP_ROOT/usr/bin"; export trashed="$root/trashed"
 stub() { printf '#!/usr/bin/env bash\necho "%s $*" >> "$calls"\n%s\n' "$1" "${2:-}" > "$root/bin/$1"; chmod +x "$root/bin/$1"; }
-stub plutil '[ "$1" = -remove ] && exit 0; f="${@: -1}"; v=$(sed -n "s/^$2=//p" "$f" 2>/dev/null); [ -n "$v" ] && printf "%s\n" "$v"'
+stub plutil '[ "$1" = -remove ] && exit 0; f="${@: -1}"; v=$(sed -n "s/^$2=//p" "$f" 2>/dev/null); [ -n "$v" ] && { printf "%s\n" "$v"; exit 0; }; echo "$f: Could not extract value, error: No value at that key path or invalid key path: $2"; exit 1   # as macOS 15 does'
 # Includes the real process list, so a check that matches itself gets caught on a Mac.
 stub ps 'echo "${PS_OUT:-}"; /bin/ps -axo command= 2>/dev/null || true'
 cat > "$MACSWEEP_ROOT/usr/bin/trash" <<'S'

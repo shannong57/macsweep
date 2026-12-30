@@ -19,6 +19,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - run: PATH=/bin:$PATH /bin/bash test.sh
       - run: /bin/bash e2e.sh
   shellcheck:
     runs-on: ubuntu-latest
