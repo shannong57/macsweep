@@ -1,0 +1,44 @@
+name: probe
+on:
+  push:
+    branches: ["probe/**"]
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: sw_vers; uname -m; id
+      - name: btm
+        run: |
+          sfltool dumpbtm | head -c 6000; echo; echo ==== sudo; sudo sfltool dumpbtm | head -c 9000
+      - name: open at login
+        run: |
+          mkdir -p /tmp/w/Dummy.app/Contents/MacOS
+          printf '#!/bin/sh\nsleep 1\n' > /tmp/w/Dummy.app/Contents/MacOS/Dummy; chmod +x /tmp/w/Dummy.app/Contents/MacOS/Dummy
+          cat > /tmp/w/Dummy.app/Contents/Info.plist <<P
+          <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.msprobe.dummy</string><key>CFBundleName</key><string>Dummy</string><key>CFBundleExecutable</key><string>Dummy</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>
+          P
+          sudo cp -R /tmp/w/Dummy.app "/Applications/Ms Dummy.app"
+          sudo cp -R /tmp/w/Dummy.app "/Applications/Ms Other.app"
+          (sleep 60; killall osascript) & 
+          osascript -e 'tell application "System Events" to make login item at end with properties {path:"/Applications/Ms Dummy.app", hidden:false}' || true
+          osascript -e 'tell application "System Events" to make login item at end with properties {path:"/Applications/Ms Other.app", hidden:false}' || true
+          osascript -e 'tell application "System Events" to get the properties of every login item' || true
+          sleep 3; sfltool dumpbtm | grep -B6 -A12 "Ms " || true
+          echo === after rm
+          sudo rm -rf "/Applications/Ms Dummy.app"; sudo mv "/Applications/Ms Other.app" ~/.Trash/ ; sleep 5
+          osascript -e 'tell application "System Events" to get the properties of every login item' || true
+          sfltool dumpbtm | grep -B6 -A12 "Ms " || true
+      - name: receipts
+        run: |
+          pkgutil --pkgs | head -80
+          p=$(pkgutil --pkgs | grep -v '^com.apple' | head -1); pkgutil --pkg-info "$p"; pkgutil --files "$p" | head; pkgutil --only-dirs --files "$p" | head -5; pkgutil --file-info /usr/local/bin/aws
+          ls -la /usr/local /usr/local/bin /opt /private/etc/ | head -150
+          bash --version | head -1; /bin/bash --version | head -1; ls /usr/bin/trash
