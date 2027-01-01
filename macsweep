@@ -6,7 +6,7 @@
 set -uf      # no globbing: every path below is literal
 IFS=$'\n'    # split lists on newlines only, so paths may contain spaces
 
-VERSION="0.20.0"
+VERSION="0.20.1"
 CATEGORIES=$'caches\nlogs\ntrash\nxcode\ndevcaches\nappcaches'
 OPTIN=backups   # cleaned only when named: never part of "clean all"
 MENU=0       # 1 when running inside the menu, which is always interactive
@@ -1690,17 +1690,20 @@ cookie_sites() {  # cookie_sites FILE TABLE COLUMN
     END { for (s in c) printf "%d\t%s\n", c[s], s }' | sort -t $'\t' -k1,1rn -k2,2
 }
 
-# Removes every cookie for the given sites and their subdomains. Prints how many went.
+# Removes every cookie for the given sites and their subdomains. Prints how many went,
+# or SQLite's own error when it fails.
+# The sites go in as rows: one OR per site hits SQLite's limit of 1000 terms at 334 sites.
 delete_cookies() {  # delete_cookies FILE TABLE COLUMN SITES
-  local where="" s
+  local rows="" s sql out
   for s in $4; do
     case "$s" in ''|.*|*[!A-Za-z0-9.-]*) continue ;; esac
-    where="$where OR $3 = '$s' OR $3 = '.$s' OR $3 LIKE '%.$s'"
+    rows="$rows,('$s')"
   done
-  [ -n "$where" ] || { echo 0; return 0; }
-  local sql="DELETE FROM $2 WHERE 0$where; SELECT changes();"
+  [ -n "$rows" ] || { echo 0; return 0; }
+  sql="WITH picked(site) AS (VALUES ${rows#,}) DELETE FROM $2 WHERE EXISTS (SELECT 1 FROM picked WHERE $2.$3 = site OR $2.$3 LIKE '%.' || site); SELECT changes();"
   printf '  $ sqlite3 %q "%s"\n' "$1" "$sql" >&2   # stdout is the count, so show the command on stderr
-  sqlite3 "$1" "$sql"
+  out=$(sqlite3 "$1" "$sql" 2>&1) || { echo "${out:-unknown error}"; return 1; }
+  echo "$out" | tail -n 1
 }
 
 kept_sites() { cat "$KEEP_FILE" 2>/dev/null || true; }
@@ -2216,8 +2219,10 @@ EOF
   done
 }
 
+# The site list can be hundreds of lines, so what the last choice did goes in $note and is
+# shown under the list, next to the prompt. Printed above it, it would scroll out of view.
 menu_cookies() {  # menu_cookies ROW-FROM-cookie_dbs
-  local name label app table col db sites list picked n total i=0 c s mark
+  local name label app table col db sites list picked n total left note=""
   IFS=$'\t' read -r name label app table col db <<EOF
 $1
 EOF
@@ -2232,46 +2237,52 @@ EOF
   fi
   while :; do
     sites=$(cookie_sites "$db" "$table" "$col")
-    [ -n "$sites" ] || { say_back "  No cookies in $name ($label)."; return; }
+    [ -n "$sites" ] || { [ -z "$note" ] || echo "$note"; say_back "  No cookies in $name ($label)."; return; }
     list=$(echo "$sites" | cut -f2)
+    left=$(echo "$sites" | awk -F'\t' '{ t += $1 } END { print t + 0 }')
     echo
     echo "  $name ($label): cookies by site"
-    i=0
-    echo "$sites" | while IFS=$'\t' read -r c s; do
-      i=$((i + 1)); mark=""
-      if echo "$TRACKERS" | grep -qxF -- "$s"; then mark="tracker"; fi
-      if kept_sites | grep -qxF -- "$s"; then mark="kept"; fi
-      printf "  %4s. %-40.40s %5s  %s\n" "$i" "$s" "$c" "$mark"
-    done
+    echo "$sites" | T="$TRACKERS" K=$(kept_sites) awk -F'\t' '
+      BEGIN { n = split(ENVIRON["T"], a, "\n"); for (i = 1; i <= n; i++) M[a[i]] = "tracker"
+              n = split(ENVIRON["K"], a, "\n"); for (i = 1; i <= n; i++) M[a[i]] = "kept" }
+      { printf "  %4s. %-40.40s %5s  %s\n", NR, $2, $1, M[$2] }'
     echo
     echo "  numbers  remove those sites      a  remove all except kept"
     echo "  t        remove all trackers     (sites marked tracker: ad and tracking networks)"
     echo "  k 1 2    always keep sites       u 1 2  stop keeping sites      b  back"
+    echo
+    [ -z "$note" ] || echo "$note"
+    echo "  $(plural "$left" cookie) from $(plural "$(echo "$sites" | wc -l | tr -d ' ')" site) in this profile now."
+    note=""
     ask "Choose: "
     case "$reply" in
       b|B|"") return ;;
       a|A) picked="$list" ;;
-      t|T) picked=$(echo "$list" | grep -xF -- "$TRACKERS") || { echo "  No known trackers here."; continue; } ;;
+      t|T) picked=$(echo "$list" | grep -xF -- "$TRACKERS") || { note="  No known trackers here, so nothing was removed."; continue; } ;;
       [kK]\ *|[uU]\ *)
-        picked=$(pick "$list" "${reply#??}") || { echo "  Not a valid choice."; continue; }
-        case "$reply" in [kK]*) keep_sites add "$picked" ;; *) keep_sites remove "$picked" ;; esac
+        picked=$(pick "$list" "${reply#??}") || { note="  Not a valid choice."; continue; }
+        n=$(plural "$(echo "$picked" | wc -l | tr -d ' ')" site)
+        case "$reply" in
+          [kK]*) keep_sites add "$picked" && note="  Always keeping $n from now on." ;;
+          *) keep_sites remove "$picked" && note="  No longer keeping $n." ;;
+        esac
         continue ;;
-      *) picked=$(pick "$list" "$reply") || { echo "  Not a valid choice."; continue; } ;;
+      *) picked=$(pick "$list" "$reply") || { note="  Not a valid choice."; continue; } ;;
     esac
     picked=$(echo "$picked" | without_kept)
-    [ -n "$picked" ] || { echo "  Nothing to remove: those sites are kept."; continue; }
+    [ -n "$picked" ] || { note="  Nothing to remove: those sites are kept."; continue; }
     n=$(echo "$picked" | wc -l | tr -d ' ')
     total=$(echo "$sites" | P="$picked" awk -F'\t' 'BEGIN { split(ENVIRON["P"], a, "\n"); for (i in a) P[a[i]] } $2 in P { t += $1 } END { print t + 0 }')
     echo "  Remove $(plural "$total" cookie) from $(plural "$n" site):"
     echo "$picked" | head -n 10 | sed 's/^/    /'
     [ "$n" -gt 10 ] && echo "    ...and $((n - 10)) more"
     echo "  You'll be signed out of these sites. This can't be undone."
-    confirm "Remove them?" || continue
-    if browser_running "$app"; then echo "  $app is open now, so nothing was removed."; continue; fi
-    if total=$(delete_cookies "$db" "$table" "$col" "$picked") && [ -n "$total" ]; then
-      echo "  Removed $(plural "$total" cookie)."
+    confirm "Remove them?" || { note="  Cancelled, so nothing was removed. Type y at \"Remove them?\" to remove."; continue; }
+    if browser_running "$app"; then note="  $app is open now, so nothing was removed."; continue; fi
+    if total=$(delete_cookies "$db" "$table" "$col" "$picked"); then
+      note="  Removed $(plural "$total" cookie)."
     else
-      echo "  Couldn't change the cookie file, so nothing was removed."
+      note="  Couldn't change the cookie file, so nothing was removed. SQLite said: $total"
     fi
   done
 }
@@ -2317,9 +2328,9 @@ menu_browser() {
       done
     fi
     echo
-    echo "  number  remove that profile's cookies, site by site"
-    echo "  c       Clean all browser caches   ($(category_kb browsers | human))"
-    echo "  h       Remove all history         (Chrome, Edge, Brave, Arc, Vivaldi)"
+    echo "  number  Remove that profile's cookies: all trackers, or site by site"
+    echo "  c       Clean all browser caches   ($(category_kb browsers | human); cookies stay)"
+    echo "  h       Remove all history         (Chrome, Edge, Brave, Arc, Vivaldi; cookies stay)"
     echo "  b       Back"
     echo
     echo "  Safari cookies: use Safari > Settings > Privacy > Manage Website Data."
