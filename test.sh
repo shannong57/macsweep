@@ -913,6 +913,53 @@ menu "8\n$(pnum Work)\nu $(snum exoclick.com)\nb\nb\nq\n" >/dev/null
 menu "8\n$(pnum default-release)\n1\ny\nb\nb\nq\n" >/dev/null
 [ "$(sqlite3 "$FF/cookies.sqlite" "SELECT count(*) FROM moz_cookies")" = 1 ] || fail "Firefox cookie not removed"
 
+# A profile with hundreds of sites. Each result must show under the list, next to the prompt: above
+# the list it scrolled out of view, and removing trackers looked like it did nothing.
+BIG="$CH/Profile 9/Cookies"; mkdir -p "$CH/Profile 9"
+fill_big() {
+  { echo "DROP TABLE IF EXISTS cookies; CREATE TABLE cookies(host_key TEXT, name TEXT); BEGIN;"
+    i=0; while [ $i -lt 400 ]; do i=$((i + 1)); echo "INSERT INTO cookies VALUES ('.site$i.com','a'),('www.site$i.com','b');"; done
+    echo "INSERT INTO cookies VALUES ('.doubleclick.net','c'),('ad.doubleclick.net','d'),('.criteo.com','e'); COMMIT;"
+  } | sqlite3 "$BIG"
+}
+big() { sqlite3 "$BIG" "SELECT count(*) FROM cookies"; }
+# What is on screen just above the prompt once KEYS are typed in the big profile's menu.
+at_prompt() { menu "8\n$n\n$1\nq\n" 2>&1 | tail -n 3; }
+fill_big; n=$(pnum "Profile 9")
+out=$(at_prompt "t\n"); echo "$out" | grep -q "Cancelled, so nothing was removed" || fail "cancel not shown at the prompt: $out"
+[ "$(big)" = 803 ] || fail "Return at the question removed cookies"
+out=$(at_prompt "t\ny"); echo "$out" | grep -q "Removed 3 cookies" || fail "tracker result not shown at the prompt: $out"
+echo "$out" | grep -q "800 cookies from 400 sites in this profile now" || fail "new total not shown at the prompt: $out"
+[ "$(big)" = 800 ] || fail "trackers not removed from a big profile: $(big)"
+out=$(at_prompt "t"); echo "$out" | grep -q "No known trackers here" || fail "no-trackers result not shown at the prompt: $out"
+out=$(at_prompt "9999"); echo "$out" | grep -q "Not a valid choice" || fail "bad choice not shown at the prompt: $out"
+out=$(at_prompt "k 1 2"); echo "$out" | grep -q "Always keeping 2 sites" || fail "keep result not shown at the prompt: $out"
+out=$(at_prompt "1\nu 1 2"); echo "$out" | grep -q "No longer keeping 2 sites" || fail "un-keep result not shown at the prompt: $out"
+# All sites at once: SQLite refuses a condition more than 1000 terms deep, so this removed nothing from 334 sites up.
+out=$(at_prompt "a\ny"); echo "$out" | grep -q "Removed 800 cookies" || fail "could not remove hundreds of sites at once: $out"
+[ "$(big)" = 0 ] || fail "remove-all left cookies in a big profile: $(big)"
+
+# A cookie file in use: nothing goes, and the reason is at the prompt.
+fill_big
+mkfifo "$root/hold"; sqlite3 "$BIG" < "$root/hold" & lock=$!
+exec 9> "$root/hold"; echo "BEGIN EXCLUSIVE;" >&9
+while sqlite3 "$BIG" "BEGIN IMMEDIATE" 2>/dev/null; do :; done   # until the lock is held
+out=$(at_prompt "t\ny" 9>&-); echo "$out" | grep -q "nothing was removed. SQLite said: .*locked" || fail "reason for a failed removal not shown: $out"
+exec 9>&-; wait $lock
+[ "$(big)" = 803 ] || fail "removed cookies from a locked file"
+
+# A browser that was killed can leave changes in a write-ahead log beside the cookie file. Removal must
+# reach those too, and the totals must be right afterwards.
+rm -f "$BIG"*
+sqlite3 "$root/live" "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE cookies(host_key TEXT, name TEXT);
+  INSERT INTO cookies VALUES ('.site1.com','a'),('.doubleclick.net','b'); PRAGMA wal_checkpoint;
+  INSERT INTO cookies VALUES ('.site2.com','c'),('ad.doubleclick.net','d');" ".shell cp '$root/live' '$BIG'; cp '$root/live-wal' '$BIG-wal'" >/dev/null
+[ -s "$BIG-wal" ] || fail "test setup: no write-ahead log"
+out=$(at_prompt "t\ny"); echo "$out" | grep -q "Removed 2 cookies" || fail "trackers in a write-ahead log missed: $out"
+echo "$out" | grep -q "2 cookies from 2 sites in this profile now" || fail "total wrong with a write-ahead log: $out"
+menu "8\nb\nq\n" | grep "Profile 9" | grep -q " 2 cookies" || fail "profile total wrong with a write-ahead log"
+rm -rf "$CH/Profile 9"
+
 # Browser caches: c clears every browser's caches and nothing else.
 BC="$HOME/Library/Caches"
 mk "$CH/Default/Code Cache/blob"; mk "$BC/Google/Chrome/Default/Cache/blob"; mk "$BC/Firefox/Profiles/abc/cache2/blob"

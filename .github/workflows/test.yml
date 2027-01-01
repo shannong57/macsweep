@@ -16,7 +16,7 @@ jobs:
       - run: bash test.sh
   e2e:   # installs real packages on the throwaway Mac and removes them again
     runs-on: macos-15-intel   # on Intel, Homebrew shares /usr/local with installers: the layout with most to get wrong
-    timeout-minutes: 15
+    timeout-minutes: 30   # took 13 on a good day, and slow Macs went past 15
     steps:
       - uses: actions/checkout@v4
       - run: PATH=/bin:$PATH /bin/bash test.sh
